@@ -1,9 +1,9 @@
 {
   "id": "watchdeck",
   "name": "WatchDeck",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "minAppVersion": "1.5.0",
-  "description": "A local-first movie & TV library for Obsidian. Track watchlists, log watches, and keep ordinary Markdown notes.",
+  "description": "A local-first movie & TV library. Track watchlists, log watches, and keep ordinary Markdown notes.",
   "author": "fjordor-dev",
   "isDesktopOnly": false,
   "authorUrl": "https://github.com/fjordor-dev"
