@@ -2,6 +2,20 @@
 
 A local-first visual movie and TV series library for Obsidian. Search titles with posters, track your watchlist and rewatches, log reviews to your notes and Daily Notes, and keep everything stored as clean, portable Markdown files.
 
+## Screenshots
+
+### Library
+![WatchDeck Library](pictures/1%20-%20library.png)
+
+### Find Title
+![WatchDeck Search](pictures/2%20-%20search.png)
+
+### Preview & Create Note
+![WatchDeck Preview](pictures/3%20-%20preview.png)
+
+### Settings
+![WatchDeck Settings](pictures/4%20-%20settings.png)
+
 ## Features
 
 - **Visual Poster Grid & Compact List:** Browse movies and TV series with type and rating badges, filter by status, media type (Movie / TV Series), streaming service/format, or genre, and sort by recently changed, title, release year, or rating.
