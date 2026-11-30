@@ -775,10 +775,12 @@ class WatchDeckView extends ItemView {
     this.recsData = null;
     this.recsLoading = false;
     this.recsRefreshing = false;
+    this.recsRefreshMode = "";
     this.recsSubTab = "picks";
     this.recsStreamFilter = "main";
     this.recsTypeFilter = "all";
     this.selectedRecId = null;
+    this.sessionLoggedRecs = new Map();
   }
 
   getViewType() { return VIEW_TYPE_WATCHDECK; }
@@ -1675,7 +1677,7 @@ class WatchDeckView extends ItemView {
     }
   }
 
-  async runWatchrecsUpdate() {
+  async runWatchrecsUpdate(mode = "update") {
     if (this.recsRefreshing) return;
     if (!Platform.isDesktopApp) {
       await this.loadRecommendations(true);
@@ -1690,13 +1692,19 @@ class WatchDeckView extends ItemView {
       this.render();
       return;
     }
+    const isFresh = mode === "refresh";
     const bin = `${os.homedir()}/.local/bin/watchrecs`;
     this.recsRefreshing = true;
+    this.recsRefreshMode = mode;
     this.render();
-    new Notice("Updating recommendations from your latest ratings...");
+    new Notice(isFresh
+      ? "Discovering fresh candidates from TMDB/IMDb and scoring them (~2 min)..."
+      : "Updating recommendations from your latest ratings..."
+    );
     await new Promise((resolve) => {
       try {
-        const child = cp.spawn(bin, [], { env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${os.homedir()}/.local/bin` } });
+        const args = isFresh ? ["refresh"] : [];
+        const child = cp.spawn(bin, args, { env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${os.homedir()}/.local/bin` } });
         let stderr = "";
         child.stderr?.on("data", (d) => { stderr += String(d); });
         child.on("error", (err) => {
@@ -1705,8 +1713,9 @@ class WatchDeckView extends ItemView {
         });
         child.on("close", async (code) => {
           if (code === 0) {
+            this.sessionLoggedRecs.clear();
             await this.loadRecommendations(true);
-            new Notice("Recommendations updated.");
+            new Notice(isFresh ? "Fresh candidates discovered & scored." : "Recommendations updated.");
           } else {
             console.error("watchrecs stderr:", stderr);
             new Notice("Recommendation update failed — check console.");
@@ -1719,6 +1728,7 @@ class WatchDeckView extends ItemView {
       }
     });
     this.recsRefreshing = false;
+    this.recsRefreshMode = "";
     this.render();
   }
 
@@ -1737,7 +1747,8 @@ class WatchDeckView extends ItemView {
     return this.plugin.settings.defaultFormat || "cinema";
   }
 
-  async addRecToWatchlist(rec) {
+  async logRec(rec, statusKey, rating = "", badgeLabel = "") {
+    const today = new Date().toISOString().slice(0, 10);
     const item = {
       title: rec.title || "",
       year: rec.year ? String(rec.year) : "",
@@ -1747,8 +1758,9 @@ class WatchDeckView extends ItemView {
       genre: rec.genre || (rec.type === "series" ? "TV Series" : "Movie"),
       mediaTypeKey: rec.type === "series" ? "series" : "movie",
       formatKey: this._recProviderToFormatKey(rec),
-      statusKey: "watchlist",
-      rating: "",
+      statusKey: statusKey || "watchlist",
+      rating: rating !== "" && rating !== null && rating !== undefined ? Number(rating) : "",
+      watchedDate: statusKey === "watched" ? today : "",
       coverUrl: rec.poster_url || "",
       imdbUrl: rec.imdb_url || "",
       summary: rec.summary || "",
@@ -1762,8 +1774,63 @@ class WatchDeckView extends ItemView {
     };
     const res = await this.plugin.createFilmNote(item, false);
     if (res?.file) {
+      if (!res.created) {
+        const schema = this.plugin.settings.metadataSchema || "en";
+        const pm = parsePropertyMap(this.plugin.settings.propertyMapJson);
+        const statusDefs = this.getStatusDefs();
+        await this.app.fileManager.processFrontMatter(res.file, (fm) => {
+          const useSv = schema === "sv" || "typ" in fm;
+          fm[pKey(pm, "status", "status")] = defKeyToYaml(statusKey, useSv ? "sv" : "en", statusDefs);
+          if (item.rating !== "") fm[pKey(pm, "rating", useSv ? "betyg" : "rating")] = item.rating;
+          if (statusKey === "watched" && !fm.sett_datum && !fm.watched_date) {
+            fm[pKey(pm, "watched_date", useSv ? "sett_datum" : "watched_date")] = today;
+          }
+        });
+      }
+      const lbl = badgeLabel || (item.rating !== "" ? `✓ ★ ${item.rating}` : "✓ Watchlist");
+      this.sessionLoggedRecs.set(rec.imdb_id, { label: lbl, file: res.file });
+      if (!res.created || item.rating !== "") new Notice(`Saved: ${rec.title} (${lbl.replace(/^✓\s*/, "")})`);
       this.render();
     }
+  }
+
+  async addRecToWatchlist(rec) {
+    await this.logRec(rec, "watchlist", "", "✓ Watchlist");
+  }
+
+  _buildSeenSelect(parentEl, rec) {
+    const sel = parentEl.createEl("select", {
+      cls: "fs-select fs-rec-seen",
+      attr: { title: "Already saw this? Log as Watched / Dropped with rating in one click" }
+    });
+    const opts = [
+      { label: "Seen ★", value: "" },
+      { label: "★ 5 — Favorite", value: "watched|5|✓ ★ 5" },
+      { label: "★ 4.5", value: "watched|4.5|✓ ★ 4.5" },
+      { label: "★ 4 — Loved", value: "watched|4|✓ ★ 4" },
+      { label: "★ 3.5", value: "watched|3.5|✓ ★ 3.5" },
+      { label: "★ 3 — Solid / Mid", value: "watched|3|✓ ★ 3" },
+      { label: "★ 2 — Disliked", value: "watched|2|✓ ★ 2" },
+      { label: "Dropped (2★)", value: "dropped|2|✓ Dropped" },
+      { label: "Hard to get into (2★)", value: "hard|2|✓ Hard to get into" }
+    ];
+    for (const o of opts) {
+      const opt = sel.createEl("option", { text: o.label, value: o.value });
+      if (!o.value) opt.selected = true;
+    }
+    sel.onclick = (e) => e.stopPropagation();
+    sel.onchange = async (e) => {
+      e.stopPropagation();
+      const val = e.target.value;
+      if (!val) return;
+      const [kind, rStr, lbl] = val.split("|");
+      const statusDefs = this.getStatusDefs();
+      const statusKey = kind === "hard"
+        ? normalizeDefKey("Hard to get into", statusDefs, "dropped")
+        : kind;
+      await this.logRec(rec, statusKey, Number(rStr), lbl);
+    };
+    return sel;
   }
 
   async dismissRec(rec) {
@@ -1806,11 +1873,20 @@ class WatchDeckView extends ItemView {
     const headerBtns = headerRow.createDiv({ cls: "fs-side-actions" });
     const updBtn = headerBtns.createEl("button", {
       cls: "fs-btn",
-      text: this.recsRefreshing ? "Updating..." : "↻ Update",
-      attr: { title: "Re-score recommendations against your latest WatchDeck ratings" }
+      text: this.recsRefreshing && this.recsRefreshMode === "update" ? "Updating..." : "↻ Update",
+      attr: { title: "Re-score current shortlist against your latest ratings (~5s)" }
     });
     updBtn.disabled = Boolean(this.recsRefreshing);
-    updBtn.onclick = () => this.runWatchrecsUpdate();
+    updBtn.onclick = () => this.runWatchrecsUpdate("update");
+    if (Platform.isDesktopApp) {
+      const freshBtn = headerBtns.createEl("button", {
+        cls: "fs-btn",
+        text: this.recsRefreshing && this.recsRefreshMode === "refresh" ? "Finding fresh..." : "✦ Find fresh",
+        attr: { title: "Discover brand-new movies & shows from TMDB/IMDb and score them (~2 min)" }
+      });
+      freshBtn.disabled = Boolean(this.recsRefreshing);
+      freshBtn.onclick = () => this.runWatchrecsUpdate("refresh");
+    }
 
     if (this.recsLoading) {
       main.createDiv({ cls: "fs-empty-msg", text: "Loading recommendations..." });
@@ -1944,25 +2020,39 @@ class WatchDeckView extends ItemView {
         }
 
         const actions = body.createDiv({ cls: "fs-rec-actions" });
+        const loggedInfo = this.sessionLoggedRecs.get(rec.imdb_id);
         if (this.recsSubTab === "picks") {
-          const addBtn = actions.createEl("button", {
-            cls: "fs-btn " + (inLib ? "" : "fs-btn-accent"),
-            text: inLib ? "✓ In library" : "+ Watchlist"
-          });
-          addBtn.disabled = inLib;
-          addBtn.onclick = async (e) => {
-            e.stopPropagation();
-            if (!inLib) await this.addRecToWatchlist(rec);
-          };
-          const passBtn = actions.createEl("button", {
-            cls: "fs-btn fs-btn-quiet",
-            text: "Pass",
-            attr: { title: "Hide from recommendations" }
-          });
-          passBtn.onclick = async (e) => {
-            e.stopPropagation();
-            await this.dismissRec(rec);
-          };
+          if (inLib || loggedInfo) {
+            const targetFile = loggedInfo?.file || existingFilm?.file;
+            const doneBtn = actions.createEl("button", {
+              cls: "fs-btn",
+              text: loggedInfo?.label || "✓ In library",
+              attr: { title: targetFile ? "Open note" : "" }
+            });
+            doneBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (targetFile) this.app.workspace.getLeaf("tab").openFile(targetFile);
+            };
+          } else {
+            const addBtn = actions.createEl("button", {
+              cls: "fs-btn fs-btn-accent",
+              text: "+ Watchlist"
+            });
+            addBtn.onclick = async (e) => {
+              e.stopPropagation();
+              await this.addRecToWatchlist(rec);
+            };
+            this._buildSeenSelect(actions, rec);
+            const passBtn = actions.createEl("button", {
+              cls: "fs-btn fs-btn-quiet",
+              text: "Pass",
+              attr: { title: "Hide from recommendations" }
+            });
+            passBtn.onclick = async (e) => {
+              e.stopPropagation();
+              await this.dismissRec(rec);
+            };
+          }
         } else if (existingFilm) {
           const openBtn = actions.createEl("button", { cls: "fs-btn fs-btn-accent", text: "Open note" });
           openBtn.onclick = (e) => {
@@ -2011,10 +2101,13 @@ class WatchDeckView extends ItemView {
     if (rec.cast) info.createEl("p", { cls: "fs-cast-line", text: rec.cast });
 
     const acts = info.createDiv({ cls: "fs-side-actions" });
-    if (existingFilm) {
-      acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "📄 Open note" }).onclick = () => this.app.workspace.getLeaf("tab").openFile(existingFilm.file);
+    const loggedSide = this.sessionLoggedRecs.get(rec.imdb_id);
+    const openTarget = loggedSide?.file || existingFilm?.file;
+    if (openTarget) {
+      acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: loggedSide ? `${loggedSide.label} · Open` : "📄 Open note" }).onclick = () => this.app.workspace.getLeaf("tab").openFile(openTarget);
     } else {
       acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "+ Watchlist" }).onclick = () => this.addRecToWatchlist(rec);
+      this._buildSeenSelect(acts, rec);
     }
     if (rec.imdb_url) acts.createEl("button", { cls: "fs-btn", text: rec.imdb_rating ? `IMDb ${Number(rec.imdb_rating).toFixed(1)}` : "IMDb" }).onclick = () => this.openExternally(rec.imdb_url);
     if (rec.rt_url) acts.createEl("button", { cls: "fs-btn", text: rec.rt_critics !== null && rec.rt_critics !== undefined ? `🍅 ${Math.round(rec.rt_critics)}%` : "🍅 RT" }).onclick = () => this.openExternally(rec.rt_url);

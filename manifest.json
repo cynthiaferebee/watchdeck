@@ -1,7 +1,7 @@
 {
   "id": "watchdeck",
   "name": "WatchDeck",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "minAppVersion": "1.5.0",
   "description": "A local-first movie & TV library. Track watchlists, log watches, and keep ordinary Markdown notes.",
   "author": "fjordor-dev",

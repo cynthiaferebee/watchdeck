@@ -134,7 +134,8 @@
 .fs-rec-drivers { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.78em; }
 .fs-rec-driver.pos, .fs-rec-driver-row .pos { color: #73c528; font-weight: 600; }
 .fs-rec-driver.neg, .fs-rec-driver-row .neg { color: #de5569; font-weight: 600; }
-.fs-rec-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 2px; align-items: center; }
+.fs-rec-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 2px; align-items: center; }
+.fs-rec-seen { padding: 5px 8px; font-size: 0.82em; max-width: 112px; }
 .fs-btn-quiet { background: transparent; color: var(--text-muted); border-color: transparent; }
 .fs-btn-quiet:hover { color: var(--text-normal); border-color: var(--background-modifier-border); }
 .fs-rec-fit-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.96em; }
