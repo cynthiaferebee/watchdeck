@@ -76,8 +76,10 @@ def _classify_streaming(flatrate: list[str], rent_buy: list[str]) -> tuple[str, 
     burst_hits: list[str] = []
     for p in flatrate:
         pl = p.lower()
-        # Avoid matching "Netflix Standard with Ads" twice or "Amazon Channel" false hits
-        if any(a in pl for a in ACTIVE_PROVIDERS) and "channel" not in pl:
+        # Allow channel variants for active add-ons (BritBox / Paramount+ Amazon & Apple channels)
+        if any(a in pl for a in ACTIVE_PROVIDERS) and (
+            "channel" not in pl or any(addon in pl for addon in ("britbox", "paramount"))
+        ):
             if p not in active_hits:
                 active_hits.append(p)
         elif any(b in pl for b in BURST_PROVIDERS):
@@ -92,6 +94,17 @@ def _classify_streaming(flatrate: list[str], rent_buy: list[str]) -> tuple[str, 
     if rent_buy:
         return "Rent/Buy", active_hits, burst_hits
     return "Unavailable", active_hits, burst_hits
+
+
+def reclassify_streaming_row(row: dict[str, Any]) -> None:
+    """Recompute streaming_tier/active_providers/burst_providers from cached us_flatrate."""
+    flatrate = list(row.get("us_flatrate") or [])
+    if not flatrate:
+        return
+    tier, active_hits, burst_hits = _classify_streaming(flatrate, [])
+    row["streaming_tier"] = tier
+    row["active_providers"] = active_hits
+    row["burst_providers"] = burst_hits
 
 
 def _extract_crew(details: dict[str, Any], media_type: str) -> list[dict[str, Any]]:

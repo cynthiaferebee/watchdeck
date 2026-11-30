@@ -49,8 +49,10 @@ WAR_WWII_PATTERN = (
 )
 
 # US TMDB watch provider IDs for Active & Burst discovery lanes
-US_ACTIVE_PROVIDER_IDS = "8|9|15|1899|386"  # Netflix, Prime Video, Hulu, Max, Peacock
-US_BURST_PROVIDER_IDS = "350|151|197|1852"  # Apple TV+, BritBox (standalone + Amazon/Apple channels)
+# Active: Netflix (8), Prime Video (9), Hulu (15), Max (1899), Peacock (386),
+#         BritBox (151, 197, 1852), Paramount+ (531, 582, 2303, 2616, 1853)
+US_ACTIVE_PROVIDER_IDS = "8|9|15|1899|386|151|197|1852|531|582|2303|2616|1853"
+US_BURST_PROVIDER_IDS = "350|87"  # Apple TV+, Acorn TV
 
 # Human-readable labels for Model D2 additive drivers (never expose snake_case in UI)
 DRIVER_LABELS: dict[str, tuple[str, str]] = {
@@ -80,12 +82,12 @@ ACTIVE_PROVIDERS = (
     "max",
     "hbo max",
     "peacock",
+    "britbox",
+    "paramount",
 )
 
 BURST_PROVIDERS = (
     "apple tv",
-    "britbox",
-    "paramount",
     "starz",
     "showtime",
     "mgm+",

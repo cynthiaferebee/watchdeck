@@ -305,24 +305,37 @@ def _format_human_drivers(raw_drivers: list[dict[str, Any]], row: dict[str, Any]
     return out[:4]
 
 
+def _clean_provider_name(name: str) -> str:
+    clean = re.sub(
+        r"\s+(Amazon Channel|Apple TV channel|Roku Premium Channel|with Ads|Standard with Ads|Premium Plus|Premium|Essential)$",
+        "",
+        name,
+        flags=re.I,
+    ).strip()
+    low = clean.lower()
+    if low == "amazon prime video":
+        return "Prime Video"
+    if "paramount" in low:
+        return "Paramount+"
+    if "britbox" in low:
+        return "BritBox"
+    if "acorn" in low:
+        return "Acorn TV"
+    if low == "max":
+        return "HBO Max"
+    return clean
+
+
 def _display_provider_label(item: dict[str, Any]) -> str:
-    if item.get("active_providers"):
-        # Deduplicate "with Ads" variants cleanly
-        seen: list[str] = []
-        for p in item["active_providers"]:
-            clean = re.sub(r"\s+(with Ads|Standard with Ads|Premium Plus|Premium|Essential)$", "", p, flags=re.I).strip()
-            if clean == "Amazon Prime Video":
-                clean = "Prime Video"
-            if clean not in seen:
-                seen.append(clean)
-        return ", ".join(seen[:2])
-    if item.get("burst_providers"):
-        seen = []
-        for p in item["burst_providers"]:
-            clean = re.sub(r"\s+(Amazon Channel|Apple TV channel|Roku Premium Channel|Premium|Essential)$", "", p, flags=re.I).strip()
-            if clean not in seen:
-                seen.append(clean)
-        return ", ".join(seen[:2])
+    for key in ("active_providers", "burst_providers"):
+        provs = item.get(key) or []
+        if provs:
+            seen: list[str] = []
+            for p in provs:
+                clean = _clean_provider_name(p)
+                if clean and clean not in seen:
+                    seen.append(clean)
+            return ", ".join(seen[:2])
     return item.get("streaming_tier") or "Rent/Buy"
 
 
@@ -443,6 +456,7 @@ def run_full_pipeline(
             continue
 
         row = dict(c)
+        lib_tmdb.reclassify_streaming_row(row)
         row["watch_status"] = "Candidate"
         row["my_score"] = None
         row["is_series"] = 1.0 if c.get("type") == "series" else 0.0
@@ -610,6 +624,7 @@ def spot_check_title(query: str, target_year: int | None = None) -> dict[str, An
     if not cand or not cand.get("imdb_id"):
         print(f"Could not fetch TMDB/IMDb details for: {query}")
         return None
+    lib_tmdb.reclassify_streaming_row(cand)
 
     iid = cand["imdb_id"]
     ratings_map = disc._load_imdb_ratings_map(min_votes=100, min_rating=1.0)

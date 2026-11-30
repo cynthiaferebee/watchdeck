@@ -24,7 +24,7 @@ from config import (
     US_BURST_PROVIDER_IDS,
     VINTAGE_MAX_SHARE,
 )
-from fetch_tmdb import _classify_streaming, _extract_crew, _tmdb_get, get_tmdb_api_key
+from fetch_tmdb import _classify_streaming, _extract_crew, _tmdb_get, get_tmdb_api_key, reclassify_streaming_row
 
 TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500"
 EXCLUDED_GENRES_CSV = ",".join(str(g) for g in sorted(EXCLUDED_TMDB_GENRE_IDS))
@@ -311,6 +311,7 @@ def _fetch_candidate_tmdb_detail(
         cached = json.loads(cpath.read_text(encoding="utf-8"))
         if cached.get("found"):
             cached["lane"] = lane
+            reclassify_streaming_row(cached)
             return cached
         return None
 

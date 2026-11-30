@@ -16,7 +16,7 @@ HELP_TEXT = """watchrecs — WatchDeck personal movie & TV recommendations
 Commands:
   watchrecs            Update recommendations from your library & show top 15 picks
   watchrecs top        Show top 15 unseen picks (instant, from cache)
-  watchrecs active     Show top picks streaming now on Netflix / Prime / Hulu / Max / Peacock
+  watchrecs active     Show top picks streaming now on your active services (Netflix/Prime/Hulu/Max/Peacock/BritBox/Paramount+)
   watchrecs german     Show top German & French picks
   watchrecs watchlist  Show your Watchlist ranked by predicted fit
   watchrecs retries    Show your 'Hard to get into' shows ranked by retry value

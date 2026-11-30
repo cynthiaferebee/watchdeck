@@ -16,6 +16,7 @@ from sklearn.model_selection import RepeatedStratifiedKFold
 from sklearn.preprocessing import StandardScaler
 
 from config import CACHE_DIR, ONBOARDING_RUBRIC_KEY, TASTE_RUBRIC_KEYS, TMDB_DIR
+from fetch_tmdb import reclassify_streaming_row
 
 BASELINE_A_COLS = ["rt_critics", "rt_gap"]
 
@@ -109,6 +110,7 @@ def load_merged_dataset() -> list[dict[str, Any]]:
         row["active_providers"] = list(tmdb.get("active_providers") or [])
         row["burst_providers"] = list(tmdb.get("burst_providers") or [])
         row["us_flatrate"] = list(tmdb.get("us_flatrate") or [])
+        reclassify_streaming_row(row)
 
         crew_tokens: set[str] = set()
         crew_names: dict[str, str] = {}

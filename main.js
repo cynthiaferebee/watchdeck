@@ -1744,6 +1744,8 @@ class WatchDeckView extends ItemView {
     if (norm.includes("prime")) return normalizeDefKey("Prime Video", formatDefs, this.plugin.settings.defaultFormat || "cinema");
     if (norm.includes("max")) return normalizeDefKey("HBO Max", formatDefs, this.plugin.settings.defaultFormat || "cinema");
     if (norm.includes("apple")) return normalizeDefKey("Apple TV+", formatDefs, this.plugin.settings.defaultFormat || "cinema");
+    if (norm.includes("britbox")) return normalizeDefKey("BritBox", formatDefs, this.plugin.settings.defaultFormat || "cinema");
+    if (norm.includes("paramount")) return normalizeDefKey("Paramount+", formatDefs, this.plugin.settings.defaultFormat || "cinema");
     return this.plugin.settings.defaultFormat || "cinema";
   }
 
