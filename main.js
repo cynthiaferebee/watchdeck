@@ -307,6 +307,263 @@ const BASE_FORMAT_DEFS = [
   { key: "local",   en: "Local File", sv: "Lokal fil", aliases: ["local file", "lokal fil", "mkv", "mp4", "digital"] }
 ];
 
+function stripHtmlText(raw) {
+  if (!raw) return "";
+  return String(raw)
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;|&#x27;/gi, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normTitleKey(s) {
+  return stripHtmlText(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function extractImdbId(url) {
+  const m = String(url || "").match(/(tt\d{5,10})/i);
+  return m ? m[1] : "";
+}
+
+function yamlQuote(val) {
+  return String(val ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n+/g, " ").trim();
+}
+
+function isGenericGenre(g) {
+  const v = stripWikilink(g || "").toLowerCase();
+  return !v || v === "movie" || v === "tv series" || v === "series" || v === "film" || v === "uncategorized";
+}
+
+function formatSeriesBadge(seasons, episodes, status) {
+  const parts = [];
+  if (seasons !== "" && seasons !== null && seasons !== undefined && Number(seasons) > 0) {
+    const s = Number(seasons);
+    parts.push(`${s} ${s === 1 ? "season" : "seasons"}`);
+  }
+  if (episodes !== "" && episodes !== null && episodes !== undefined && Number(episodes) > 0) {
+    const e = Number(episodes);
+    parts.push(`${e} ${e === 1 ? "episode" : "episodes"}`);
+  }
+  if (status) parts.push(status);
+  return parts.join(" · ");
+}
+
+function formatSeriesShort(seasons, episodes) {
+  const s = Number(seasons) || 0;
+  const e = Number(episodes) || 0;
+  if (s && e) return `${s}S · ${e}ep`;
+  if (s) return `${s}S`;
+  if (e) return `${e}ep`;
+  return "";
+}
+
+async function fetchTvMazeDetails(imdbId, title) {
+  let show = null;
+  if (imdbId) {
+    try {
+      const resp = await requestUrl({ url: `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbId)}` });
+      show = safeParseJson(resp);
+    } catch (e) {}
+  }
+  if (!show && title) {
+    try {
+      const resp = await requestUrl({ url: `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(title)}` });
+      const cand = safeParseJson(resp);
+      if (cand && normTitleKey(cand.name) === normTitleKey(title)) show = cand;
+    } catch (e) {}
+  }
+  if (!show || !show.id) return null;
+  let seasonsCount = "";
+  let episodesCount = "";
+  try {
+    const epResp = await requestUrl({ url: `https://api.tvmaze.com/shows/${show.id}/episodes` });
+    const eps = safeParseJson(epResp) || [];
+    if (Array.isArray(eps) && eps.length > 0) {
+      const sSet = new Set(eps.map(e => e.season).filter(n => n !== null && n !== undefined));
+      seasonsCount = sSet.size;
+      episodesCount = eps.length;
+    }
+  } catch (e) {}
+  if (!seasonsCount) {
+    try {
+      const sResp = await requestUrl({ url: `https://api.tvmaze.com/shows/${show.id}/seasons` });
+      const ss = safeParseJson(sResp) || [];
+      if (Array.isArray(ss) && ss.length > 0) {
+        seasonsCount = ss.length;
+        const total = ss.reduce((acc, s) => acc + (Number(s.episodeOrder) || 0), 0);
+        if (total > 0) episodesCount = total;
+      }
+    } catch (e) {}
+  }
+  const network = show.network?.name || show.webChannel?.name || "";
+  return {
+    seasons: seasonsCount,
+    episodes: episodesCount,
+    seriesStatus: show.status || "",
+    runtime: show.averageRuntime || show.runtime || "",
+    genre: Array.isArray(show.genres) && show.genres.length ? show.genres[0] : "",
+    director: network,
+    summary: stripHtmlText(show.summary || ""),
+    imdbUrl: show.externals?.imdb ? `https://www.imdb.com/title/${show.externals.imdb}/` : ""
+  };
+}
+
+function parseRtPageHtml(html, url) {
+  const out = { rtUrl: url, rtCritics: "", rtAudience: "", summary: "", genre: "", director: "", seasons: "" };
+  const scMatch = html.match(/<script[^>]+id="media-scorecard-json"[^>]*>([\s\S]*?)<\/script>/i);
+  if (scMatch) {
+    try {
+      const sc = JSON.parse(scMatch[1]);
+      const cPct = sc?.criticsScore?.scorePercent;
+      const aPct = sc?.audienceScore?.scorePercent;
+      if (cPct !== undefined && cPct !== null && String(cPct).replace("%", "") !== "") {
+        const n = parseInt(String(cPct).replace("%", ""), 10);
+        if (!isNaN(n)) out.rtCritics = n;
+      }
+      if (aPct !== undefined && aPct !== null && String(aPct).replace("%", "") !== "") {
+        const n = parseInt(String(aPct).replace("%", ""), 10);
+        if (!isNaN(n)) out.rtAudience = n;
+      }
+      if (sc?.description) out.summary = stripHtmlText(sc.description);
+    } catch (e) {}
+  }
+  const ldRe = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = ldRe.exec(html)) !== null) {
+    try {
+      const obj = JSON.parse(m[1]);
+      if (obj["@type"] === "TVSeries" || obj["@type"] === "Movie") {
+        if (Array.isArray(obj.genre) && obj.genre.length) out.genre = obj.genre[0];
+        else if (typeof obj.genre === "string" && obj.genre) out.genre = obj.genre;
+        if (obj.director) {
+          const dirs = Array.isArray(obj.director) ? obj.director : [obj.director];
+          const names = dirs.map(d => d?.name).filter(Boolean);
+          if (names.length) out.director = names.join(", ");
+        }
+        if (obj.numberOfSeasons) out.seasons = Number(obj.numberOfSeasons) || "";
+        else if (Array.isArray(obj.containsSeason) && obj.containsSeason.length) out.seasons = obj.containsSeason.length;
+        break;
+      }
+    } catch (e) {}
+  }
+  return out;
+}
+
+async function fetchRottenTomatoesDetails(title, year, mediaTypeKey, castStr = "") {
+  if (!title) return null;
+  const wantPrefix = mediaTypeKey === "series" ? "/tv/" : "/m/";
+  let searchHtml = "";
+  try {
+    const resp = await requestUrl({ url: `https://www.rottentomatoes.com/search?search=${encodeURIComponent(title)}` });
+    searchHtml = resp.text || "";
+  } catch (e) { return null; }
+
+  const wantNorm = normTitleKey(title);
+  const wantYear = parseInt(String(year || ""), 10) || null;
+  const castTokens = String(castStr || "").split(/[,&]/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const candidates = [];
+  const rowRe = /<search-page-media-row([^>]*)>([\s\S]*?)<\/search-page-media-row>/gi;
+  let rm;
+  while ((rm = rowRe.exec(searchHtml)) !== null) {
+    const attrs = rm[1] || "";
+    const inner = rm[2] || "";
+    const hrefM = inner.match(/href="(https:\/\/www\.rottentomatoes\.com\/(?:m|tv)\/[^"]+)"/i);
+    if (!hrefM || !hrefM[1].includes(wantPrefix)) continue;
+    const tM = inner.match(/slot="title"[^>]*>\s*([^<]+?)\s*<\/a>/i);
+    const rTitle = stripHtmlText(tM ? tM[1] : "");
+    const rn = normTitleKey(rTitle);
+    let score = 0;
+    if (rn === wantNorm) score += 100;
+    else if (rn && wantNorm && (rn.includes(wantNorm) || wantNorm.includes(rn))) score += 40;
+    else continue;
+
+    const syM = attrs.match(/start-?year="(\d{4})"/i) || attrs.match(/release-?year="(\d{4})"/i);
+    const rYear = syM ? parseInt(syM[1], 10) : null;
+    if (wantYear && rYear) {
+      const diff = Math.abs(wantYear - rYear);
+      if (diff === 0) score += 60;
+      else if (diff === 1) score += 35;
+      else if (diff <= 2) score += 10;
+      else score -= 40;
+    }
+    const castM = attrs.match(/cast="([^"]*)"/i);
+    const rCast = stripHtmlText(castM ? castM[1] : "").toLowerCase();
+    if (castTokens.length && rCast) {
+      for (const ct of castTokens) { if (rCast.includes(ct)) score += 40; }
+    }
+    if (/tomatometer-?score="\d+"/i.test(attrs)) score += 5;
+    candidates.push({ score, url: hrefM[1] });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  if (!candidates.length) return null;
+
+  try {
+    const pageResp = await requestUrl({ url: candidates[0].url });
+    const parsed = parseRtPageHtml(pageResp.text || "", candidates[0].url);
+    if (mediaTypeKey === "series" && parsed.rtCritics === "") {
+      try {
+        const s1Resp = await requestUrl({ url: `${candidates[0].url}/s01` });
+        const s1 = parseRtPageHtml(s1Resp.text || "", `${candidates[0].url}/s01`);
+        if (s1.rtCritics !== "") parsed.rtCritics = s1.rtCritics;
+        if (parsed.rtAudience === "" && s1.rtAudience !== "") parsed.rtAudience = s1.rtAudience;
+      } catch (e) {}
+    }
+    return parsed;
+  } catch (e) { return null; }
+}
+
+async function fetchWikipediaSummary(title, year, mediaTypeKey) {
+  if (!title) return "";
+  try {
+    const hint = mediaTypeKey === "series" ? "TV series" : "film";
+    const q = `${title} ${year || ""} ${hint}`.trim();
+    const sResp = await requestUrl({ url: `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=3&format=json` });
+    const hit = safeParseJson(sResp)?.query?.search?.[0];
+    if (!hit?.title) return "";
+    const sumResp = await requestUrl({ url: `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(hit.title.replace(/ /g, "_"))}` });
+    return stripHtmlText(safeParseJson(sumResp)?.extract || "");
+  } catch (e) { return ""; }
+}
+
+async function enrichMediaItem(item) {
+  const title = stripWikilink(item.title || item.titel || "");
+  const year = item.year || item.ar || "";
+  const mediaTypeKey = item.mediaTypeKey || "movie";
+  const imdbId = extractImdbId(item.imdbUrl || item.imdb || "");
+  const castStr = item.cast || "";
+
+  const tasks = [
+    fetchRottenTomatoesDetails(title, year, mediaTypeKey, castStr),
+    mediaTypeKey === "series" ? fetchTvMazeDetails(imdbId, title) : Promise.resolve(null)
+  ];
+  const [rtRes, tvRes] = await Promise.allSettled(tasks);
+  const rt = rtRes.status === "fulfilled" ? rtRes.value : null;
+  const tv = tvRes.status === "fulfilled" ? tvRes.value : null;
+
+  let summary = rt?.summary || tv?.summary || "";
+  if (!summary) summary = await fetchWikipediaSummary(title, year, mediaTypeKey);
+
+  return {
+    rtCritics: rt?.rtCritics ?? "",
+    rtAudience: rt?.rtAudience ?? "",
+    rtUrl: rt?.rtUrl || "",
+    summary,
+    seasons: mediaTypeKey === "series" ? (tv?.seasons || rt?.seasons || "") : "",
+    episodes: mediaTypeKey === "series" ? (tv?.episodes || "") : "",
+    seriesStatus: mediaTypeKey === "series" ? (tv?.seriesStatus || "") : "",
+    director: (mediaTypeKey === "movie" ? rt?.director : tv?.director) || rt?.director || tv?.director || "",
+    genre: rt?.genre || tv?.genre || "",
+    runtime: tv?.runtime || "",
+    imdbUrl: tv?.imdbUrl || ""
+  };
+}
+
 async function queryImdbSuggestions(query, typeFilter = "all") {
   const cleanQ = query.trim().toLowerCase().replace(/\s+/g, "_");
   if (!cleanQ) return [];
@@ -511,6 +768,9 @@ class WatchDeckView extends ItemView {
     this.onlineStatusMsg = "";
     this.localQuery = "";
     this.localCache = [];
+    this.editingSummaryPath = null;
+    this.previewEnrichStatus = "";
+    this.bulkEnriching = false;
   }
 
   getViewType() { return VIEW_TYPE_WATCHDECK; }
@@ -637,7 +897,14 @@ class WatchDeckView extends ItemView {
           omvisningar: Number(fm[pm.rewatches] ?? fm.omvisningar ?? fm.rewatches ?? 0),
           progress: String(fm[pm.progress] ?? fm.progress ?? ""),
           omslag: fm[pm.cover] ?? fm.omslag ?? fm.cover ?? fm.poster ?? "",
-          extern_fil: String(fm[pm.external_file] ?? fm.extern_fil ?? fm.external_file ?? "").replace(/^["']+|["']+$/g, "")
+          extern_fil: String(fm[pm.external_file] ?? fm.extern_fil ?? fm.external_file ?? "").replace(/^["']+|["']+$/g, ""),
+          rt_critics: fm[pm.rt_critics] ?? fm.rt_critics ?? "",
+          rt_audience: fm[pm.rt_audience] ?? fm.rt_audience ?? "",
+          rt_url: String(fm[pm.rt_url] ?? fm.rt_url ?? ""),
+          summary: String(fm[pm.summary] ?? fm.summary ?? ""),
+          seasons: fm[pm.seasons] ?? fm.seasons ?? "",
+          episodes: fm[pm.episodes] ?? fm.episodes ?? "",
+          series_status: String(fm[pm.series_status] ?? fm.series_status ?? "")
         });
       }
     }
@@ -745,25 +1012,31 @@ class WatchDeckView extends ItemView {
     this.localCache = list.sort((a, b) => a.title.localeCompare(b.title));
   }
 
-  async safeRefreshPoster(film) {
-    if (this.plugin.settings.onlineSearchEnabled === false) { new Notice("Online search is disabled in WatchDeck settings."); return; }
+  async safeRefreshPoster(film, silent = false) {
+    if (this.plugin.settings.onlineSearchEnabled === false) { if (!silent) new Notice("Online search is disabled in WatchDeck settings."); return []; }
     const schema = this.plugin.settings.metadataSchema || "en";
     const pm = parsePropertyMap(this.plugin.settings.propertyMapJson);
     try {
-      new Notice("Checking for missing poster & metadata...");
+      if (!silent) new Notice(`Refreshing metadata & Rotten Tomatoes for ${film.titel}...`);
       let hit = null;
-      try { hit = (await queryImdbSuggestions(film.titel, film.mediaTypeKey))[0] || null; } catch (e) {}
-      if (!hit && film.mediaTypeKey === "series") {
-        const s = safeParseJson(await requestUrl({ url: `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(film.titel)}` }))?.[0]?.show;
-        if (s) hit = { coverUrl: s.image?.original || s.image?.medium || "", year: (s.premiered || "").slice(0, 4), director: s.network?.name || s.webChannel?.name || "", runtime: s.averageRuntime || s.runtime || "", imdbUrl: s.externals?.imdb ? `https://www.imdb.com/title/${s.externals.imdb}/` : "" };
-      } else if (!hit) {
-        const m = safeParseJson(await requestUrl({ url: `https://itunes.apple.com/search?term=${encodeURIComponent(film.titel)}&country=US&media=movie&entity=movie&limit=1` }))?.results?.[0];
-        if (m) hit = { coverUrl: m.artworkUrl100 ? m.artworkUrl100.replace(/100x100bb/i, "600x600bb") : "", year: (m.releaseDate || "").slice(0, 4), director: m.artistName || "", runtime: m.trackTimeMillis ? Math.round(m.trackTimeMillis / 60000) : "" };
+      if (!film.omslag || !film.imdb || !film.cast || !film.ar) {
+        try { hit = (await queryImdbSuggestions(film.titel, film.mediaTypeKey))[0] || null; } catch (e) {}
+        if (!hit && film.mediaTypeKey === "series") {
+          const s = safeParseJson(await requestUrl({ url: `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(film.titel)}` }))?.[0]?.show;
+          if (s) hit = { coverUrl: s.image?.original || s.image?.medium || "", year: (s.premiered || "").slice(0, 4), director: s.network?.name || s.webChannel?.name || "", runtime: s.averageRuntime || s.runtime || "", imdbUrl: s.externals?.imdb ? `https://www.imdb.com/title/${s.externals.imdb}/` : "" };
+        } else if (!hit) {
+          const m = safeParseJson(await requestUrl({ url: `https://itunes.apple.com/search?term=${encodeURIComponent(film.titel)}&country=US&media=movie&entity=movie&limit=1` }))?.results?.[0];
+          if (m) hit = { coverUrl: m.artworkUrl100 ? m.artworkUrl100.replace(/100x100bb/i, "600x600bb") : "", year: (m.releaseDate || "").slice(0, 4), director: m.artistName || "", runtime: m.trackTimeMillis ? Math.round(m.trackTimeMillis / 60000) : "" };
+        }
       }
-      if (!hit) { new Notice("No matching title found."); return; }
+
+      const enriched = await enrichMediaItem({
+        title: film.titel, year: film.ar || hit?.year || "", mediaTypeKey: film.mediaTypeKey,
+        imdbUrl: film.imdb || hit?.imdbUrl || "", cast: film.cast || hit?.cast || ""
+      });
 
       let coverVal = "";
-      if (!film.omslag && hit.coverUrl) {
+      if (!film.omslag && hit?.coverUrl) {
         coverVal = this.plugin.settings.saveCoversLocally
           ? await downloadCoverSafely(this.app, this.plugin.settings, hit.coverUrl, film.file.basename, "Attachments/Posters")
           : hit.coverUrl;
@@ -777,19 +1050,69 @@ class WatchDeckView extends ItemView {
         const dK = pKey(pm, "director", useSv ? "regissör" : "director");
         const caK = pKey(pm, "cast", useSv ? "skådespelare" : "cast");
         const rK = pKey(pm, "runtime", useSv ? "längd_min" : "runtime");
+        const gK = pKey(pm, "genre", "genre");
+        const rtcK = pKey(pm, "rt_critics", "rt_critics");
+        const rtaK = pKey(pm, "rt_audience", "rt_audience");
+        const rtuK = pKey(pm, "rt_url", "rt_url");
+        const sumK = pKey(pm, "summary", "summary");
+        const seaK = pKey(pm, "seasons", "seasons");
+        const epK = pKey(pm, "episodes", "episodes");
+        const ssK = pKey(pm, "series_status", "series_status");
+
         if (coverVal && !fm[cK]) { fm[cK] = coverVal; updatedFields.push("poster"); }
-        if (hit.year && !fm[yK] && !fm.år && !fm.year) { fm[yK] = Number(hit.year); updatedFields.push("year"); }
-        if (hit.director && !fm[dK] && !fm.regissör && !fm.director) { fm[dK] = formatGraphValue(hit.director, this.plugin.settings.linkDirector); updatedFields.push("director"); }
-        if (hit.cast && !fm[caK] && !fm.skådespelare && !fm.cast) { fm[caK] = hit.cast; updatedFields.push("cast"); }
-        if (hit.runtime && !fm[rK] && !fm.längd_min && !fm.runtime) { fm[rK] = Number(hit.runtime); updatedFields.push("runtime"); }
-        if (hit.imdbUrl && !fm.imdb) { fm.imdb = hit.imdbUrl; updatedFields.push("imdb"); }
+        if (hit?.year && !fm[yK] && !fm.år && !fm.year) { fm[yK] = Number(hit.year); updatedFields.push("year"); }
+        const dirVal = enriched.director || hit?.director || "";
+        if (dirVal && !fm[dK] && !fm.regissör && !fm.director) { fm[dK] = formatGraphValue(dirVal, this.plugin.settings.linkDirector); updatedFields.push("director"); }
+        if (hit?.cast && !fm[caK] && !fm.skådespelare && !fm.cast) { fm[caK] = hit.cast; updatedFields.push("cast"); }
+        const runVal = enriched.runtime || hit?.runtime || "";
+        if (runVal && !fm[rK] && !fm.längd_min && !fm.runtime) { fm[rK] = Number(runVal); updatedFields.push("runtime"); }
+        if (enriched.genre && isGenericGenre(fm[gK] ?? fm.genre)) { fm[gK] = formatGraphValue(enriched.genre, this.plugin.settings.linkGenre); updatedFields.push("genre"); }
+        const imdbVal = hit?.imdbUrl || enriched.imdbUrl || "";
+        if (imdbVal && !fm.imdb) { fm.imdb = imdbVal; updatedFields.push("imdb"); }
+        if (enriched.rtCritics !== "" && (fm[rtcK] === undefined || fm[rtcK] === null || fm[rtcK] === "")) { fm[rtcK] = Number(enriched.rtCritics); updatedFields.push("rt_critics"); }
+        if (enriched.rtAudience !== "" && (fm[rtaK] === undefined || fm[rtaK] === null || fm[rtaK] === "")) { fm[rtaK] = Number(enriched.rtAudience); updatedFields.push("rt_audience"); }
+        if (enriched.rtUrl && !fm[rtuK]) { fm[rtuK] = enriched.rtUrl; updatedFields.push("rt_url"); }
+        if (enriched.summary && !fm[sumK]) { fm[sumK] = enriched.summary; updatedFields.push("summary"); }
+        if (film.mediaTypeKey === "series") {
+          if (enriched.seasons !== "" && !fm[seaK]) { fm[seaK] = Number(enriched.seasons); updatedFields.push("seasons"); }
+          if (enriched.episodes !== "" && !fm[epK]) { fm[epK] = Number(enriched.episodes); updatedFields.push("episodes"); }
+          if (enriched.seriesStatus && !fm[ssK]) { fm[ssK] = enriched.seriesStatus; updatedFields.push("series_status"); }
+        }
       });
 
-      new Notice(updatedFields.length > 0
-        ? `Updated: ${updatedFields.join(", ")} (personal fields preserved).`
-        : "All metadata fields are already filled (nothing overwritten).");
+      if (!silent) {
+        new Notice(updatedFields.length > 0
+          ? `Updated: ${updatedFields.join(", ")} (personal fields preserved).`
+          : "All metadata fields are already filled (nothing overwritten).");
+        setTimeout(() => this.render(), 250);
+      }
+      return updatedFields;
+    } catch (e) { if (!silent) new Notice("Could not refresh metadata: " + e.message); return []; }
+  }
+
+  async enrichAllMissing() {
+    if (this.plugin.settings.onlineSearchEnabled === false) { new Notice("Online search is disabled in WatchDeck settings."); return; }
+    if (this.bulkEnriching) { new Notice("Refresh already in progress..."); return; }
+    const films = this.getFilms();
+    const targets = films.filter(f =>
+      f.rt_critics === "" || f.rt_critics === null || !f.summary ||
+      (f.mediaTypeKey === "series" && (!f.seasons || !f.episodes))
+    );
+    if (!targets.length) { new Notice("All titles already have RT, overview, and episode metadata."); return; }
+    this.bulkEnriching = true;
+    this.render();
+    let updated = 0;
+    new Notice(`Refreshing metadata for ${targets.length} title(s)...`);
+    try {
+      for (const film of targets) {
+        const fields = await this.safeRefreshPoster(film, true);
+        if (fields.length > 0) updated++;
+      }
+      new Notice(`WatchDeck refresh complete: updated ${updated} of ${targets.length} title(s).`);
+    } finally {
+      this.bulkEnriching = false;
       setTimeout(() => this.render(), 250);
-    } catch (e) { new Notice("Could not refresh metadata: " + e.message); }
+    }
   }
 
   openExternally(target) {
@@ -824,7 +1147,13 @@ class WatchDeckView extends ItemView {
 
     const headerRow = main.createDiv({ cls: "fs-header-row" });
     headerRow.createEl("h2", { text: "Library" });
-    headerRow.createEl("button", { cls: "fs-btn fs-btn-accent", text: "+ Add film / series" }).onclick = () => { this.activeTab = "find"; this.render(); };
+    const headerBtns = headerRow.createDiv({ cls: "fs-side-actions" });
+    if (this.plugin.settings.onlineSearchEnabled !== false) {
+      const refBtn = headerBtns.createEl("button", { cls: "fs-btn", text: this.bulkEnriching ? "Refreshing..." : "🔄 Refresh missing", attr: { title: "Fetch missing Rotten Tomatoes scores, overview, and season/episode info" } });
+      refBtn.disabled = Boolean(this.bulkEnriching);
+      refBtn.onclick = () => this.enrichAllMissing();
+    }
+    headerBtns.createEl("button", { cls: "fs-btn fs-btn-accent", text: "+ Add film / series" }).onclick = () => { this.activeTab = "find"; this.render(); };
 
     const goalTarget = Number(this.plugin.settings.annualGoal ?? 50);
     if (goalTarget > 0) {
@@ -848,7 +1177,9 @@ class WatchDeckView extends ItemView {
       { label: "Sort: Recently changed", val: "recent" },
       { label: "Sort: Title A–Z", val: "title" },
       { label: "Sort: Year (newest)", val: "year" },
-      { label: "Sort: Highest rated", val: "rating" }
+      { label: "Sort: Highest rated", val: "rating" },
+      { label: "Sort: RT Critics (highest)", val: "rt_critics" },
+      { label: "Sort: RT Audience (highest)", val: "rt_audience" }
     ].forEach(o => { const opt = sortSel.createEl("option", { text: o.label, value: o.val }); if (o.val === this.sortBy) opt.selected = true; });
     sortSel.onchange = (e) => { this.sortBy = e.target.value; this.render(); };
 
@@ -883,7 +1214,7 @@ class WatchDeckView extends ItemView {
       if (this.selectedGenre !== "All genres" && f.genre !== this.selectedGenre) return false;
       if (this.searchQuery) {
         const q = this.searchQuery.toLowerCase();
-        if (!f.titel.toLowerCase().includes(q) && !f.regissor.toLowerCase().includes(q) && !f.cast.toLowerCase().includes(q) && !String(f.ar).includes(q)) return false;
+        if (!f.titel.toLowerCase().includes(q) && !f.regissor.toLowerCase().includes(q) && !f.cast.toLowerCase().includes(q) && !String(f.ar).includes(q) && !f.summary.toLowerCase().includes(q) && !f.genre.toLowerCase().includes(q)) return false;
       }
       return true;
     });
@@ -892,6 +1223,8 @@ class WatchDeckView extends ItemView {
       if (this.sortBy === "title") return a.titel.localeCompare(b.titel);
       if (this.sortBy === "year") return (Number(b.ar) || 0) - (Number(a.ar) || 0);
       if (this.sortBy === "rating") return (Number(b.betyg) || -1) - (Number(a.betyg) || -1);
+      if (this.sortBy === "rt_critics") return (b.rt_critics !== "" && b.rt_critics !== null ? Number(b.rt_critics) : -1) - (a.rt_critics !== "" && a.rt_critics !== null ? Number(a.rt_critics) : -1);
+      if (this.sortBy === "rt_audience") return (b.rt_audience !== "" && b.rt_audience !== null ? Number(b.rt_audience) : -1) - (a.rt_audience !== "" && a.rt_audience !== null ? Number(a.rt_audience) : -1);
       return b.file.stat.mtime - a.file.stat.mtime;
     });
 
@@ -901,12 +1234,16 @@ class WatchDeckView extends ItemView {
       const grid = main.createDiv({ cls: "fs-grid" });
       for (const f of filtered) {
         const card = grid.createDiv({ cls: "fs-card" + (this.selectedFilmPath === f.path ? " selected" : "") });
-        card.onclick = () => { this.selectedFilmPath = f.path; this.render(); };
+        card.onclick = () => { this.selectedFilmPath = f.path; this.editingSummaryPath = null; this.render(); };
         const cov = card.createDiv({ cls: "fs-cover" });
         const url = this.resolveCoverUrl(f.omslag);
         if (url) cov.createEl("img", { attr: { src: url } }); else cov.createDiv({ cls: "fs-cover-placeholder", text: `🎬\n${f.titel}` });
-        cov.createDiv({ cls: "fs-badge-top", text: f.mediaTypeKey === "series" ? "TV" : "FILM" });
+        const topLabel = f.mediaTypeKey === "series" ? (formatSeriesShort(f.seasons, f.episodes) || "TV") : "FILM";
+        cov.createDiv({ cls: "fs-badge-top", text: topLabel });
         if (f.betyg !== "" && f.betyg !== null) cov.createDiv({ cls: "fs-badge-rating", text: `★ ${f.betyg}/${ratingScale}` });
+        if (f.rt_critics !== "" && f.rt_critics !== null) {
+          cov.createDiv({ cls: "fs-badge-rt", text: `🍅 ${f.rt_critics}%`, attr: { title: `RT Critics ${f.rt_critics}%${f.rt_audience !== "" && f.rt_audience !== null ? ` · Audience ${f.rt_audience}%` : ""}` } });
+        }
         card.createDiv({ cls: "fs-card-title", text: f.titel });
         card.createDiv({ cls: "fs-card-sub", text: [f.ar, f.regissor || f.cast].filter(Boolean).join(" • ") || f.genre });
         card.createDiv({ cls: "fs-card-meta" }).createSpan({ text: `${defKeyToUi(f.formatKey, formatDefs, f.formatRaw)} • ${defKeyToUi(f.statusKey, statusDefs)}` });
@@ -915,9 +1252,11 @@ class WatchDeckView extends ItemView {
       const list = main.createDiv({ cls: "fs-compact-list" });
       for (const f of filtered) {
         const row = list.createDiv({ cls: "fs-compact-row" + (this.selectedFilmPath === f.path ? " selected" : "") });
-        row.onclick = () => { this.selectedFilmPath = f.path; this.render(); };
-        row.createDiv({ text: `${f.titel}${f.ar ? " (" + f.ar + ")" : ""} — ${defKeyToUi(f.mediaTypeKey, MEDIA_TYPE_DEFS)}` });
-        row.createDiv({ text: `${defKeyToUi(f.formatKey, formatDefs, f.formatRaw)} | ${defKeyToUi(f.statusKey, statusDefs)} | ${f.betyg ? "★ " + f.betyg + "/" + ratingScale : "-"}` });
+        row.onclick = () => { this.selectedFilmPath = f.path; this.editingSummaryPath = null; this.render(); };
+        const epTag = f.mediaTypeKey === "series" ? formatSeriesShort(f.seasons, f.episodes) : "";
+        const rtTag = f.rt_critics !== "" && f.rt_critics !== null ? `🍅 ${f.rt_critics}%` : "";
+        row.createDiv({ text: `${f.titel}${f.ar ? " (" + f.ar + ")" : ""} — ${epTag || defKeyToUi(f.mediaTypeKey, MEDIA_TYPE_DEFS)}` });
+        row.createDiv({ text: [defKeyToUi(f.formatKey, formatDefs, f.formatRaw), defKeyToUi(f.statusKey, statusDefs), rtTag, f.betyg ? "★ " + f.betyg + "/" + ratingScale : "-"].filter(Boolean).join(" | ") });
       }
     }
 
@@ -942,12 +1281,37 @@ class WatchDeckView extends ItemView {
     const info = top.createDiv({ cls: "fs-side-info" });
     info.createEl("h3", { text: film.titel });
     info.createEl("p", { text: [film.ar, film.regissor, film.langd ? `${film.langd} min` : ""].filter(Boolean).join(" • ") || defKeyToUi(film.mediaTypeKey, MEDIA_TYPE_DEFS) });
+    if (film.mediaTypeKey === "series") {
+      const seriesLine = formatSeriesBadge(film.seasons, film.episodes, film.series_status);
+      if (seriesLine) info.createEl("p", { cls: "fs-series-line", text: seriesLine });
+    }
     if (film.cast) info.createEl("p", { cls: "fs-cast-line", text: film.cast });
 
     const acts = info.createDiv({ cls: "fs-side-actions" });
     acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "📄 Open note" }).onclick = () => this.app.workspace.getLeaf("tab").openFile(film.file);
     if (film.extern_fil && Platform.isDesktopApp) acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "▶️ Play file" }).onclick = () => this.openExternally(film.extern_fil);
     if (film.imdb) acts.createEl("button", { cls: "fs-btn", text: "⭐ IMDb" }).onclick = () => this.openExternally(film.imdb);
+    if (film.rt_url) acts.createEl("button", { cls: "fs-btn", text: film.rt_critics !== "" && film.rt_critics !== null ? `🍅 ${film.rt_critics}%` : "🍅 RT", attr: { title: "Open on Rotten Tomatoes" } }).onclick = () => this.openExternally(film.rt_url);
+
+    const sumWrap = side.createDiv({ cls: "fs-summary-box" });
+    if (this.editingSummaryPath === film.path || !film.summary) {
+      const sLbl = sumWrap.createEl("label", { text: "Overview" });
+      const sArea = sumWrap.createEl("textarea", { cls: "fs-summary-input", attr: { placeholder: "Short description of what this movie or show is about..." } });
+      sArea.value = film.summary || "";
+      sArea.onchange = async (e) => {
+        const val = e.target.value.trim();
+        await this.app.fileManager.processFrontMatter(film.file, (fm) => { fm[pKey(pm, "summary", "summary")] = val; });
+        this.editingSummaryPath = null;
+      };
+      if (film.summary) {
+        const doneBtn = sumWrap.createEl("button", { cls: "fs-btn fs-summary-edit-btn", text: "Done" });
+        doneBtn.onclick = () => { this.editingSummaryPath = null; this.render(); };
+      }
+    } else {
+      const pEl = sumWrap.createEl("p", { cls: "fs-summary-text", text: film.summary });
+      pEl.setAttr("title", "Click to edit overview");
+      pEl.onclick = () => { this.editingSummaryPath = film.path; this.render(); };
+    }
 
     const grid = side.createDiv({ cls: "fs-field-grid" });
 
@@ -1018,6 +1382,35 @@ class WatchDeckView extends ItemView {
       };
     }
 
+    const rtcF = grid.createDiv({ cls: "fs-field" }); rtcF.createEl("label", { text: "RT Critics (%)" });
+    rtcF.createEl("input", { attr: { type: "number", min: "0", max: "100", placeholder: "—", value: film.rt_critics } }).onchange = async (e) => {
+      await this.app.fileManager.processFrontMatter(film.file, (fm) => {
+        fm[pKey(pm, "rt_critics", "rt_critics")] = e.target.value === "" ? "" : Number(e.target.value);
+      });
+    };
+
+    const rtaF = grid.createDiv({ cls: "fs-field" }); rtaF.createEl("label", { text: "RT Audience (%)" });
+    rtaF.createEl("input", { attr: { type: "number", min: "0", max: "100", placeholder: "—", value: film.rt_audience } }).onchange = async (e) => {
+      await this.app.fileManager.processFrontMatter(film.file, (fm) => {
+        fm[pKey(pm, "rt_audience", "rt_audience")] = e.target.value === "" ? "" : Number(e.target.value);
+      });
+    };
+
+    if (film.mediaTypeKey === "series") {
+      const seaF = grid.createDiv({ cls: "fs-field" }); seaF.createEl("label", { text: "Seasons" });
+      seaF.createEl("input", { attr: { type: "number", min: "0", placeholder: "—", value: film.seasons } }).onchange = async (e) => {
+        await this.app.fileManager.processFrontMatter(film.file, (fm) => {
+          fm[pKey(pm, "seasons", "seasons")] = e.target.value === "" ? "" : Number(e.target.value);
+        });
+      };
+      const epF = grid.createDiv({ cls: "fs-field" }); epF.createEl("label", { text: "Episodes" });
+      epF.createEl("input", { attr: { type: "number", min: "0", placeholder: "—", value: film.episodes } }).onchange = async (e) => {
+        await this.app.fileManager.processFrontMatter(film.file, (fm) => {
+          fm[pKey(pm, "episodes", "episodes")] = e.target.value === "" ? "" : Number(e.target.value);
+        });
+      };
+    }
+
     const logBox = side.createDiv({ cls: "fs-log-box" });
     logBox.createEl("strong", { text: "Log a watch / review" });
     const noteArea = logBox.createEl("textarea", { attr: { placeholder: "Thoughts, review, or who you watched it with..." } });
@@ -1046,9 +1439,41 @@ class WatchDeckView extends ItemView {
       statusKey: item.statusKey || this.plugin.settings.defaultStatus || "watchlist",
       rating: item.rating ?? "", coverUrl: item.coverUrl || "", imdbUrl: item.imdbUrl || "",
       summary: item.summary || "", fullPath: item.fullPath || "",
+      rtCritics: item.rtCritics ?? "", rtAudience: item.rtAudience ?? "", rtUrl: item.rtUrl || "",
+      seasons: item.seasons ?? "", episodes: item.episodes ?? "", seriesStatus: item.seriesStatus || "",
       saveCoverLocal: Boolean(this.plugin.settings.saveCoversLocally && this.plugin.settings.onlineSearchEnabled !== false)
     };
+    this.previewEnrichStatus = "";
     this.render();
+    if (this.pendingItem.title && this.plugin.settings.onlineSearchEnabled !== false) {
+      const ref = this.pendingItem;
+      this.previewEnrichStatus = "Fetching Rotten Tomatoes, overview & episode info...";
+      this.render();
+      enrichMediaItem(ref).then((en) => {
+        if (this.pendingItem !== ref) return;
+        if (en.rtCritics !== "" && ref.rtCritics === "") ref.rtCritics = en.rtCritics;
+        if (en.rtAudience !== "" && ref.rtAudience === "") ref.rtAudience = en.rtAudience;
+        if (en.rtUrl && !ref.rtUrl) ref.rtUrl = en.rtUrl;
+        if (en.summary && !ref.summary) ref.summary = en.summary;
+        if (ref.mediaTypeKey === "series") {
+          if (en.seasons !== "" && ref.seasons === "") ref.seasons = en.seasons;
+          if (en.episodes !== "" && ref.episodes === "") ref.episodes = en.episodes;
+          if (en.seriesStatus && !ref.seriesStatus) ref.seriesStatus = en.seriesStatus;
+        }
+        if (en.director && !ref.director) ref.director = en.director;
+        if (en.genre && isGenericGenre(ref.genre)) ref.genre = en.genre;
+        if (en.runtime && !ref.runtime) ref.runtime = en.runtime;
+        if (en.imdbUrl && !ref.imdbUrl) ref.imdbUrl = en.imdbUrl;
+        const got = [];
+        if (ref.rtCritics !== "") got.push(`RT ${ref.rtCritics}%`);
+        if (ref.seasons) got.push(formatSeriesShort(ref.seasons, ref.episodes));
+        if (ref.summary) got.push("overview");
+        this.previewEnrichStatus = got.length ? `Loaded: ${got.join(" · ")}` : "No extra RT/episode metadata found";
+        this.render();
+      }).catch(() => {
+        if (this.pendingItem === ref) { this.previewEnrichStatus = ""; this.render(); }
+      });
+    }
   }
 
   renderCreatePreview(main) {
@@ -1093,7 +1518,7 @@ class WatchDeckView extends ItemView {
     const tyF = fields.createDiv({ cls: "fs-field" }); tyF.createEl("label", { text: "Type" });
     const tyS = tyF.createEl("select");
     for (const d of MEDIA_TYPE_DEFS) { const o = tyS.createEl("option", { text: d.en, value: d.key }); if (d.key === it.mediaTypeKey) o.selected = true; }
-    tyS.onchange = (e) => { it.mediaTypeKey = e.target.value; updateLive(); };
+    tyS.onchange = (e) => { it.mediaTypeKey = e.target.value; this.render(); };
 
     const stF = fields.createDiv({ cls: "fs-field" }); stF.createEl("label", { text: "Status" });
     const stS = stF.createEl("select");
@@ -1106,6 +1531,22 @@ class WatchDeckView extends ItemView {
     fmS.onchange = (e) => { it.formatKey = e.target.value; updateLive(); };
 
     addInput(`Rating (1–${ratingScale})`, "rating", "number", { step: "0.5", min: "1", max: String(ratingScale) });
+    addInput("RT Critics (%)", "rtCritics", "number", { min: "0", max: "100", placeholder: "—" });
+    addInput("RT Audience (%)", "rtAudience", "number", { min: "0", max: "100", placeholder: "—" });
+    if (it.mediaTypeKey === "series") {
+      addInput("Seasons", "seasons", "number", { min: "0", placeholder: "—" });
+      addInput("Episodes", "episodes", "number", { min: "0", placeholder: "—" });
+    }
+
+    if (this.previewEnrichStatus) {
+      card.createDiv({ cls: "fs-enrich-status", text: this.previewEnrichStatus });
+    }
+
+    const sumField = card.createDiv({ cls: "fs-field" });
+    sumField.createEl("label", { text: "Overview / Description" });
+    const sumArea = sumField.createEl("textarea", { cls: "fs-summary-input", attr: { placeholder: "Short description of what this movie or show is about..." } });
+    sumArea.value = it.summary || "";
+    sumArea.oninput = (e) => { it.summary = e.target.value; updateLive(); };
 
     if (it.coverUrl && this.plugin.settings.onlineSearchEnabled !== false) {
       const chkRow = card.createEl("label", { cls: "fs-checkbox-row" });
@@ -1207,6 +1648,15 @@ module.exports = class WatchDeckPlugin extends Plugin {
     this.addSettingTab(new WatchDeckSettingTab(this.app, this));
     this.addRibbonIcon("film", "Open WatchDeck", () => this.activateView());
     this.addCommand({ id: "open-library", name: "Open watch library", callback: () => this.activateView() });
+    this.addCommand({
+      id: "enrich-all",
+      name: "Refresh missing RT, overview & episode info for all notes",
+      callback: async () => {
+        await this.activateView();
+        const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_WATCHDECK)[0];
+        if (leaf?.view && typeof leaf.view.enrichAllMissing === "function") await leaf.view.enrichAllMissing();
+      }
+    });
   }
   async loadSettings() { this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData()); }
   async saveSettings() { await this.saveData(this.settings); }
@@ -1236,6 +1686,14 @@ module.exports = class WatchDeckPlugin extends Plugin {
     const coverVal = coverOverride !== null ? coverOverride : (item.saveCoverLocal && item.coverUrl ? `[[${safeFileName}.jpg]]` : (item.coverUrl || ""));
     const extPath = (item.fullPath || "").replace(/\\/g, "\\\\");
 
+    const rtCriticsVal = item.rtCritics !== undefined && item.rtCritics !== "" && item.rtCritics !== null ? item.rtCritics : "";
+    const rtAudienceVal = item.rtAudience !== undefined && item.rtAudience !== "" && item.rtAudience !== null ? item.rtAudience : "";
+    const rtUrlVal = yamlQuote(item.rtUrl || "");
+    const seasonsVal = item.seasons !== undefined && item.seasons !== "" && item.seasons !== null ? item.seasons : "";
+    const episodesVal = item.episodes !== undefined && item.episodes !== "" && item.episodes !== null ? item.episodes : "";
+    const seriesStatusVal = yamlQuote(item.seriesStatus || "");
+    const safeSummaryYaml = yamlQuote(item.summary || "");
+
     const fmLines = [
       "---",
       `${pKey(pm, "type", useSv ? "typ" : "type")}: ${typeYaml}`,
@@ -1248,6 +1706,15 @@ module.exports = class WatchDeckPlugin extends Plugin {
       `${pKey(pm, "format", "format")}: "${fmtYaml}"`,
       `${pKey(pm, "status", "status")}: "${statusYaml}"`,
       `${pKey(pm, "rating", useSv ? "betyg" : "rating")}: ${ratingVal}`,
+      `${pKey(pm, "rt_critics", "rt_critics")}: ${rtCriticsVal}`,
+      `${pKey(pm, "rt_audience", "rt_audience")}: ${rtAudienceVal}`,
+      `${pKey(pm, "rt_url", "rt_url")}: "${rtUrlVal}"`,
+      ...(typeKey === "series" ? [
+        `${pKey(pm, "seasons", "seasons")}: ${seasonsVal}`,
+        `${pKey(pm, "episodes", "episodes")}: ${episodesVal}`,
+        `${pKey(pm, "series_status", "series_status")}: "${seriesStatusVal}"`
+      ] : []),
+      `${pKey(pm, "summary", "summary")}: "${safeSummaryYaml}"`,
       `${pKey(pm, "watched_date", useSv ? "sett_datum" : "watched_date")}: "${watchedDate}"`,
       `${pKey(pm, "rewatches", useSv ? "omvisningar" : "rewatches")}: 0`,
       `${pKey(pm, "progress", "progress")}: ""`,
@@ -1267,7 +1734,9 @@ module.exports = class WatchDeckPlugin extends Plugin {
     if (this.settings.customNoteTemplate && this.settings.customNoteTemplate.trim()) {
       body = applyTemplateTokens(this.settings.customNoteTemplate, {
         title: item.title || "Untitled", year: item.year || "", director: item.director || "", cast: item.cast || "",
-        cover: coverVal ? `![[${stripWikilink(coverVal)}]]` : "", summary: summaryBlock,
+        cover: coverVal ? `![[${stripWikilink(coverVal)}]]` : "", summary: item.summary ? `> ${item.summary}` : "",
+        rt_critics: rtCriticsVal !== "" ? `${rtCriticsVal}%` : "", rt_audience: rtAudienceVal !== "" ? `${rtAudienceVal}%` : "",
+        seasons: seasonsVal, episodes: episodesVal,
         log_heading: logH + reviewLine, quotes_heading: qH
       });
     } else {

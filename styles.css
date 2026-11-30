@@ -103,6 +103,15 @@
 
 .fs-badge-top { position: absolute; top: 6px; left: 6px; padding: 2px 6px; border-radius: 4px; font-size: 0.7em; font-weight: 700; background: rgba(0, 0, 0, 0.75); color: #fff; letter-spacing: 0.03em; }
 .fs-badge-rating { position: absolute; top: 6px; right: 6px; padding: 2px 6px; border-radius: 4px; font-size: 0.72em; font-weight: 700; background: rgba(0, 0, 0, 0.78); color: #ffd54f; }
+.fs-badge-rt { position: absolute; bottom: 6px; left: 6px; padding: 2px 6px; border-radius: 4px; font-size: 0.72em; font-weight: 700; background: rgba(18, 18, 20, 0.86); color: #fdfdfd; border: 1px solid #c1121f; letter-spacing: 0.01em; }
+.fs-series-line { margin: 0 0 6px 0; font-size: 0.8em; font-weight: 600; color: var(--text-normal); }
+.fs-summary-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); }
+.fs-summary-box label { font-size: 0.74em; color: var(--text-muted); text-transform: uppercase; }
+.fs-summary-text { margin: 0; font-size: 0.85em; line-height: 1.48; color: var(--text-normal); cursor: pointer; }
+.fs-summary-text:hover { color: var(--text-accent); }
+.fs-summary-input { min-height: 76px; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--background-modifier-border); background: var(--background-primary); color: var(--text-normal); font-size: 0.85em; line-height: 1.45; width: 100%; box-sizing: border-box; font-family: var(--font-interface); }
+.fs-summary-edit-btn { align-self: flex-end; font-size: 0.8em; padding: 4px 10px; }
+.fs-enrich-status { font-size: 0.8em; color: var(--text-muted); }
 
 /* === ANDROID KEYBOARD & LAYOUT FIX V7 (MOBILE ONLY, HIGH SPECIFICITY) === */
 body.is-mobile .workspace-leaf-content[data-type="watchdeck-view"] .view-content.deck-mobile-content {
