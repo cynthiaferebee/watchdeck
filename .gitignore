@@ -1,5 +1,6 @@
 # Personal plugin settings & secrets
 data.json
+recommendations.json
 
 # OS & editor files
 .DS_Store

@@ -5,11 +5,45 @@ from __future__ import annotations
 from pathlib import Path
 
 VAULT_MOVIES_DIR = Path("/Users/mommy/Documents/HELIUM/Movies & TV")
+PLUGIN_DIR = Path("/Users/mommy/Documents/HELIUM/.obsidian/plugins/watchdeck")
+RECS_JSON_PATH = PLUGIN_DIR / "recommendations.json"
+PLUGIN_DATA_PATH = PLUGIN_DIR / "data.json"
+
 RECS_DIR = Path(__file__).resolve().parent
 CACHE_DIR = RECS_DIR / ".cache"
 IMDB_DIR = CACHE_DIR / "imdb"
 DOSSIER_DIR = CACHE_DIR / "dossiers"
 TMDB_DIR = CACHE_DIR / "tmdb"
+CANDIDATE_CACHE_DIR = CACHE_DIR / "candidates"
+
+# Titles explicitly ruled out by the user (never recommend)
+RULED_OUT_TITLES = frozenset({
+    "lioness",
+    "special ops: lioness",
+    "shogun",
+    "shōgun",
+    "the pitt",
+})
+
+# Narrow safe genre exclusions for Stage 1 TMDB discovery (no liked-genre whitelisting!)
+# 27=Horror, 16=Animation, 10762=Kids, 10764=Reality, 10767=Talk, 10763=News,
+# 10766=Soap, 10751=Family, 10402=Music
+EXCLUDED_TMDB_GENRE_IDS = frozenset({27, 16, 10762, 10764, 10767, 10763, 10766, 10751, 10402})
+
+# US TMDB watch provider IDs for Active & Burst discovery lanes
+US_ACTIVE_PROVIDER_IDS = "8|9|15|1899|386"  # Netflix, Prime Video, Hulu, Max, Peacock
+US_BURST_PROVIDER_IDS = "350|151"  # Apple TV+, BritBox
+
+# Human-readable labels for Model D2 additive drivers (never expose snake_case in UI)
+DRIVER_LABELS: dict[str, tuple[str, str]] = {
+    "is_german": ("German-language series/film", "Non-German"),
+    "is_subtitled_other": ("English/DE/FR audio", "Subtitled language"),
+    "rubric_spy_geo_craft": ("Spy, geopolitics & tradecraft", "Light on spy/tradecraft"),
+    "rubric_writing_pacing": ("Sharp writing & taut pacing", "Softer writing/pacing signal"),
+    "rubric_rejector_mean": ("Clean tone (no rejectors)", "Tone/rejector risk"),
+    "rt_critics": ("Strong RT Critics", "Lower RT Critics"),
+    "rt_audience": ("Strong RT Audience", "Lower RT Audience"),
+}
 
 DECISION_ENDPOINT = "http://big-boy:8190/v1/decisions"
 DECISION_MODEL = "LiquidAI/d1-2B-MLX-fp16"

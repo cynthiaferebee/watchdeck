@@ -113,6 +113,35 @@
 .fs-summary-edit-btn { align-self: flex-end; font-size: 0.8em; padding: 4px 10px; }
 .fs-enrich-status { font-size: 0.8em; color: var(--text-muted); }
 
+/* === RECOMMENDED TAB === */
+.fs-pills-inline { margin-bottom: 0; }
+.fs-rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.fs-rec-card { display: flex; gap: 12px; padding: 12px; border-radius: 10px; background: var(--background-secondary); border: 1.5px solid var(--background-modifier-border); cursor: pointer; transition: border-color 0.12s ease, transform 0.12s ease; }
+.fs-rec-card:hover { transform: translateY(-1px); border-color: var(--background-modifier-border-hover); }
+.fs-rec-card.selected { border-color: var(--interactive-accent); }
+.fs-rec-cover { width: 82px; height: 122px; border-radius: 6px; background: var(--background-primary-alt); overflow: hidden; flex-shrink: 0; position: relative; display: flex; align-items: center; justify-content: center; }
+.fs-rec-cover img { width: 100%; height: 100%; object-fit: cover; }
+.fs-rec-body { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 6px; }
+.fs-rec-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.fs-rec-title { font-weight: 700; font-size: 0.96em; line-height: 1.25; }
+.fs-rec-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.fs-rec-tag { padding: 2px 7px; border-radius: 4px; font-size: 0.74em; font-weight: 600; line-height: 1.3; }
+.fs-tag-active { background: #2c657e; color: #fdfdfd; }
+.fs-tag-burst { background: var(--background-primary); color: var(--text-muted); border: 1px solid var(--background-modifier-border); }
+.fs-tag-lang { background: #16364f; color: #c8d2da; }
+.fs-tag-slow { background: rgba(222, 148, 53, 0.18); color: #de9435; border: 1px solid rgba(222, 148, 53, 0.45); }
+.fs-tag-muted { background: var(--background-primary); color: var(--text-muted); }
+.fs-rec-drivers { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.78em; }
+.fs-rec-driver.pos, .fs-rec-driver-row .pos { color: #73c528; font-weight: 600; }
+.fs-rec-driver.neg, .fs-rec-driver-row .neg { color: #de5569; font-weight: 600; }
+.fs-rec-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 2px; align-items: center; }
+.fs-btn-quiet { background: transparent; color: var(--text-muted); border-color: transparent; }
+.fs-btn-quiet:hover { color: var(--text-normal); border-color: var(--background-modifier-border); }
+.fs-rec-fit-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.96em; }
+.fs-rec-driver-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; font-size: 0.82em; }
+.fs-rec-driver-row { display: flex; justify-content: space-between; gap: 8px; }
+.fs-rec-footnote { margin-top: 16px; font-size: 0.78em; color: var(--text-faint); }
+
 /* === ANDROID KEYBOARD & LAYOUT FIX V7 (MOBILE ONLY, HIGH SPECIFICITY) === */
 body.is-mobile .workspace-leaf-content[data-type="watchdeck-view"] .view-content.deck-mobile-content {
   padding-left: 0;

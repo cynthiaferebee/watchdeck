@@ -282,7 +282,8 @@ const DEFAULT_SETTINGS = {
   dailyNoteMirrorBody: true,
   dailyNoteHeading: "## 🎬 Movies & TV",
   externalMediaPath: "",
-  tmdbApiKey: ""
+  tmdbApiKey: "",
+  dismissedRecs: []
 };
 
 const BASE_STATUS_DEFS = [
@@ -771,6 +772,13 @@ class WatchDeckView extends ItemView {
     this.editingSummaryPath = null;
     this.previewEnrichStatus = "";
     this.bulkEnriching = false;
+    this.recsData = null;
+    this.recsLoading = false;
+    this.recsRefreshing = false;
+    this.recsSubTab = "picks";
+    this.recsStreamFilter = "main";
+    this.recsTypeFilter = "all";
+    this.selectedRecId = null;
   }
 
   getViewType() { return VIEW_TYPE_WATCHDECK; }
@@ -1128,6 +1136,12 @@ class WatchDeckView extends ItemView {
     topbar.createDiv({ cls: "fs-brand", text: "🎬 WatchDeck" });
     const tabs = topbar.createDiv({ cls: "fs-tabs" });
     tabs.createEl("button", { cls: "fs-tab" + (this.activeTab === "library" ? " active" : ""), text: "Library" }).onclick = () => { this.activeTab = "library"; this.pendingItem = null; this.render(); };
+    tabs.createEl("button", { cls: "fs-tab" + (this.activeTab === "recommended" ? " active" : ""), text: "Recommended" }).onclick = async () => {
+      this.activeTab = "recommended";
+      this.pendingItem = null;
+      await this.loadRecommendations(false);
+      this.render();
+    };
     tabs.createEl("button", { cls: "fs-tab" + (this.activeTab === "find" ? " active" : ""), text: "Find Title" }).onclick = async () => {
       this.activeTab = "find";
       if (this.findMode === "local" && this.localCache.length === 0) await this.scanLocalArchive();
@@ -1136,6 +1150,7 @@ class WatchDeckView extends ItemView {
     const workspace = root.createDiv({ cls: "fs-workspace" });
     const main = workspace.createDiv({ cls: "fs-main" });
     if (this.activeTab === "library") this.renderLibrary(main, workspace);
+    else if (this.activeTab === "recommended") this.renderRecommended(main, workspace);
     else this.renderFindFilm(main);
   }
 
@@ -1639,6 +1654,406 @@ class WatchDeckView extends ItemView {
       row.createEl("button", { cls: "fs-btn " + (item.exists ? "" : "fs-btn-accent"), text: item.exists ? "✓ In library" : "Preview & add" }).onclick = () => this.openPreviewFor(item);
     }
   }
+
+  async loadRecommendations(forceReload = false) {
+    if (this.recsData && !forceReload) return;
+    this.recsLoading = true;
+    try {
+      const rel = `${this.app.vault.configDir}/plugins/${this.plugin.manifest.id}/recommendations.json`;
+      const adapter = this.app.vault.adapter;
+      if (await adapter.exists(rel)) {
+        const raw = await adapter.read(rel);
+        this.recsData = JSON.parse(raw);
+      } else {
+        this.recsData = null;
+      }
+    } catch (e) {
+      console.error("WatchDeck: Failed to load recommendations.json:", e);
+      this.recsData = null;
+    } finally {
+      this.recsLoading = false;
+    }
+  }
+
+  async runWatchrecsUpdate() {
+    if (this.recsRefreshing) return;
+    if (!Platform.isDesktopApp) {
+      await this.loadRecommendations(true);
+      this.render();
+      new Notice("Reloaded recommendations.");
+      return;
+    }
+    const cp = getDesktopNode("child_process");
+    const os = getDesktopNode("os");
+    if (!cp || !os) {
+      await this.loadRecommendations(true);
+      this.render();
+      return;
+    }
+    const bin = `${os.homedir()}/.local/bin/watchrecs`;
+    this.recsRefreshing = true;
+    this.render();
+    new Notice("Updating recommendations from your latest ratings...");
+    await new Promise((resolve) => {
+      try {
+        const child = cp.spawn(bin, [], { env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${os.homedir()}/.local/bin` } });
+        let stderr = "";
+        child.stderr?.on("data", (d) => { stderr += String(d); });
+        child.on("error", (err) => {
+          new Notice("Could not run watchrecs: " + err.message);
+          resolve();
+        });
+        child.on("close", async (code) => {
+          if (code === 0) {
+            await this.loadRecommendations(true);
+            new Notice("Recommendations updated.");
+          } else {
+            console.error("watchrecs stderr:", stderr);
+            new Notice("Recommendation update failed — check console.");
+          }
+          resolve();
+        });
+      } catch (e) {
+        new Notice("Could not run watchrecs: " + e.message);
+        resolve();
+      }
+    });
+    this.recsRefreshing = false;
+    this.render();
+  }
+
+  _recProviderToFormatKey(rec) {
+    const formatDefs = this.getFormatDefs();
+    const first = (rec.active_providers && rec.active_providers[0]) || (rec.burst_providers && rec.burst_providers[0]) || "";
+    if (!first) return this.plugin.settings.defaultFormat || "cinema";
+    const norm = first.toLowerCase();
+    for (const d of formatDefs) {
+      const en = (d.en || "").toLowerCase();
+      if (en && (norm.includes(en) || en.includes(norm.replace(/amazon /g, "")))) return d.key;
+    }
+    if (norm.includes("prime")) return normalizeDefKey("Prime Video", formatDefs, this.plugin.settings.defaultFormat || "cinema");
+    if (norm.includes("max")) return normalizeDefKey("HBO Max", formatDefs, this.plugin.settings.defaultFormat || "cinema");
+    if (norm.includes("apple")) return normalizeDefKey("Apple TV+", formatDefs, this.plugin.settings.defaultFormat || "cinema");
+    return this.plugin.settings.defaultFormat || "cinema";
+  }
+
+  async addRecToWatchlist(rec) {
+    const item = {
+      title: rec.title || "",
+      year: rec.year ? String(rec.year) : "",
+      director: rec.director || "",
+      cast: rec.cast || "",
+      runtime: rec.runtime ? String(rec.runtime) : "",
+      genre: rec.genre || (rec.type === "series" ? "TV Series" : "Movie"),
+      mediaTypeKey: rec.type === "series" ? "series" : "movie",
+      formatKey: this._recProviderToFormatKey(rec),
+      statusKey: "watchlist",
+      rating: "",
+      coverUrl: rec.poster_url || "",
+      imdbUrl: rec.imdb_url || "",
+      summary: rec.summary || "",
+      rtCritics: rec.rt_critics !== null && rec.rt_critics !== undefined ? Number(rec.rt_critics) : "",
+      rtAudience: rec.rt_audience !== null && rec.rt_audience !== undefined ? Number(rec.rt_audience) : "",
+      rtUrl: rec.rt_url || "",
+      seasons: rec.seasons || "",
+      episodes: rec.episodes || "",
+      seriesStatus: rec.series_status || "",
+      saveCoverLocal: Boolean(this.plugin.settings.saveCoversLocally && this.plugin.settings.onlineSearchEnabled !== false)
+    };
+    const res = await this.plugin.createFilmNote(item, false);
+    if (res?.file) {
+      this.render();
+    }
+  }
+
+  async dismissRec(rec) {
+    if (!rec?.imdb_id) return;
+    const list = Array.isArray(this.plugin.settings.dismissedRecs) ? [...this.plugin.settings.dismissedRecs] : [];
+    if (!list.includes(rec.imdb_id)) {
+      list.push(rec.imdb_id);
+      this.plugin.settings.dismissedRecs = list;
+      await this.plugin.saveSettings();
+    }
+    if (this.selectedRecId === rec.imdb_id) this.selectedRecId = null;
+    new Notice(`Hidden: ${rec.title}`);
+    this.render();
+  }
+
+  _copyRecsMarkdown(items) {
+    const lines = items.slice(0, 20).map((it, idx) => {
+      const slow = it.slow_start_flag ? " · slow start" : "";
+      const rt = it.rt_critics !== null && it.rt_critics !== undefined ? ` · RT ${Math.round(it.rt_critics)}%` : "";
+      const stream = it.streaming_label ? ` · ${it.streaming_label}` : "";
+      const drv = (it.drivers || []).slice(0, 2).map(d => `${d.delta >= 0 ? "+" : ""}${d.delta.toFixed(2)} ${d.label}`).join(", ");
+      return `${idx + 1}. **${it.title}** (${it.year || "?"}) — ★ ${Number(it.pred_score).toFixed(2)}${rt}${stream}${slow}${drv ? ` — ${drv}` : ""}`;
+    });
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(lines.join("\n")).then(() => new Notice(`Copied ${lines.length} recommendations as Markdown.`));
+    }
+  }
+
+  renderRecommended(main, workspace) {
+    const allFilms = this.getFilms();
+    const existingImdb = new Set(allFilms.map(f => {
+      const m = String(f.imdb || "").match(/tt\d{6,10}/);
+      return m ? m[0] : "";
+    }).filter(Boolean));
+    const existingByTitle = new Map(allFilms.map(f => [f.titel.toLowerCase().trim(), f]));
+    const dismissed = new Set(this.plugin.settings.dismissedRecs || []);
+
+    const headerRow = main.createDiv({ cls: "fs-header-row" });
+    headerRow.createEl("h2", { text: "Recommended" });
+    const headerBtns = headerRow.createDiv({ cls: "fs-side-actions" });
+    const updBtn = headerBtns.createEl("button", {
+      cls: "fs-btn",
+      text: this.recsRefreshing ? "Updating..." : "↻ Update",
+      attr: { title: "Re-score recommendations against your latest WatchDeck ratings" }
+    });
+    updBtn.disabled = Boolean(this.recsRefreshing);
+    updBtn.onclick = () => this.runWatchrecsUpdate();
+
+    if (this.recsLoading) {
+      main.createDiv({ cls: "fs-empty-msg", text: "Loading recommendations..." });
+      return;
+    }
+    if (!this.recsData) {
+      const box = main.createDiv({ cls: "fs-offline-banner" });
+      box.createDiv({ text: "No recommendation shortlist found yet. Click Update or run watchrecs to generate one." });
+      return;
+    }
+
+    const subPills = main.createDiv({ cls: "fs-pills" });
+    [
+      { key: "picks", label: "New Picks" },
+      { key: "watchlist", label: "Watchlist" },
+      { key: "retries", label: "Worth Retrying" }
+    ].forEach(t => {
+      subPills.createDiv({ cls: "fs-pill" + (this.recsSubTab === t.key ? " active" : ""), text: t.label }).onclick = () => {
+        this.recsSubTab = t.key;
+        this.selectedRecId = null;
+        this.render();
+      };
+    });
+
+    let rawList = [];
+    if (this.recsSubTab === "picks") {
+      rawList = (this.recsData.picks || []).filter(it => !dismissed.has(it.imdb_id));
+    } else if (this.recsSubTab === "watchlist") {
+      rawList = this.recsData.watchlist_ranked || [];
+    } else {
+      rawList = this.recsData.retries_ranked || [];
+    }
+
+    if (this.recsSubTab === "picks") {
+      const filters = main.createDiv({ cls: "fs-controls-row" });
+      const fPills = filters.createDiv({ cls: "fs-pills fs-pills-inline" });
+      [
+        { key: "main", label: "All (EN/DE/FR)" },
+        { key: "active", label: "Active Services" },
+        { key: "de_fr", label: "German & French" },
+        { key: "burst", label: "Burst" },
+        { key: "subtitled", label: "Subtitled" }
+      ].forEach(f => {
+        fPills.createDiv({ cls: "fs-pill" + (this.recsStreamFilter === f.key ? " active" : ""), text: f.label }).onclick = () => {
+          this.recsStreamFilter = f.key;
+          this.render();
+        };
+      });
+      const typeSel = filters.createEl("select", { cls: "fs-select" });
+      [{ l: "Movies & TV", v: "all" }, { l: "TV Series", v: "series" }, { l: "Movies", v: "movie" }].forEach(o => {
+        const opt = typeSel.createEl("option", { text: o.l, value: o.v });
+        if (o.v === this.recsTypeFilter) opt.selected = true;
+      });
+      typeSel.onchange = (e) => { this.recsTypeFilter = e.target.value; this.render(); };
+    }
+
+    const filtered = rawList.filter(it => {
+      if (this.recsSubTab === "picks") {
+        if (this.recsStreamFilter === "main" && it.is_subtitled_other) return false;
+        if (this.recsStreamFilter === "active" && (it.streaming_tier !== "Active" || it.is_subtitled_other)) return false;
+        if (this.recsStreamFilter === "de_fr" && !it.is_german && !it.is_french) return false;
+        if (this.recsStreamFilter === "burst" && it.streaming_tier !== "Burst") return false;
+        if (this.recsStreamFilter === "subtitled" && !it.is_subtitled_other) return false;
+        if (this.recsTypeFilter !== "all" && it.type !== this.recsTypeFilter) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length) {
+      headerBtns.createEl("button", {
+        cls: "fs-btn",
+        text: "Copy Markdown",
+        attr: { title: "Copy visible shortlist to clipboard" }
+      }).onclick = () => this._copyRecsMarkdown(filtered);
+    }
+
+    if (!filtered.length) {
+      main.createDiv({ cls: "fs-empty-msg", text: "No titles match this filter." });
+    } else {
+      const grid = main.createDiv({ cls: "fs-rec-grid" });
+      for (const rec of filtered) {
+        const inLib = existingImdb.has(rec.imdb_id) || existingByTitle.has((rec.title || "").toLowerCase().trim());
+        const existingFilm = existingByTitle.get((rec.title || "").toLowerCase().trim()) || allFilms.find(f => String(f.imdb || "").includes(rec.imdb_id));
+        const card = grid.createDiv({ cls: "fs-rec-card" + (this.selectedRecId === rec.imdb_id ? " selected" : "") });
+        card.onclick = () => { this.selectedRecId = rec.imdb_id; this.render(); };
+
+        const cov = card.createDiv({ cls: "fs-rec-cover" });
+        const localCover = existingFilm ? this.resolveCoverUrl(existingFilm.omslag) : "";
+        const imgUrl = localCover || rec.poster_url || "";
+        if (imgUrl) cov.createEl("img", { attr: { src: imgUrl, loading: "lazy" } });
+        else cov.createDiv({ cls: "fs-cover-placeholder", text: "🎬" });
+        cov.createDiv({ cls: "fs-badge-rating", text: `★ ${Number(rec.pred_score).toFixed(2)}` });
+        if (rec.rt_critics !== null && rec.rt_critics !== undefined) {
+          cov.createDiv({ cls: "fs-badge-rt", text: `🍅 ${Math.round(rec.rt_critics)}%` });
+        }
+
+        const body = card.createDiv({ cls: "fs-rec-body" });
+        const titleRow = body.createDiv({ cls: "fs-rec-title-row" });
+        titleRow.createDiv({ cls: "fs-rec-title", text: `${rec.title}${rec.year ? ` (${rec.year})` : ""}` });
+
+        const metaParts = [
+          rec.type === "series" ? (formatSeriesShort(rec.seasons, rec.episodes) || "TV Series") : "Movie",
+          rec.genre || "",
+          rec.imdb_rating ? `IMDb ${Number(rec.imdb_rating).toFixed(1)}` : ""
+        ].filter(Boolean);
+        body.createDiv({ cls: "fs-online-meta", text: metaParts.join(" • ") });
+
+        const tags = body.createDiv({ cls: "fs-rec-tags" });
+        if (rec.streaming_label) {
+          const tierCls = rec.streaming_tier === "Active" ? "fs-tag-active" : (rec.streaming_tier === "Burst" ? "fs-tag-burst" : "fs-tag-muted");
+          tags.createSpan({ cls: `fs-rec-tag ${tierCls}`, text: rec.streaming_label });
+        }
+        if (rec.is_german) tags.createSpan({ cls: "fs-rec-tag fs-tag-lang", text: "DE" });
+        else if (rec.is_french) tags.createSpan({ cls: "fs-rec-tag fs-tag-lang", text: "FR" });
+        else if (rec.is_subtitled_other) tags.createSpan({ cls: "fs-rec-tag fs-tag-muted", text: `${rec.language} sub` });
+        if (rec.slow_start_flag) {
+          tags.createSpan({
+            cls: "fs-rec-tag fs-tag-slow",
+            text: "⚠ Slow start",
+            attr: { title: `Often takes 2–3 episodes to hook (p=${Number(rec.p_slow_start).toFixed(2)})` }
+          });
+        }
+
+        const driversWrap = body.createDiv({ cls: "fs-rec-drivers" });
+        for (const d of (rec.drivers || []).slice(0, 3)) {
+          const sign = d.delta >= 0 ? "+" : "";
+          driversWrap.createSpan({
+            cls: "fs-rec-driver " + (d.delta >= 0 ? "pos" : "neg"),
+            text: `${sign}${Number(d.delta).toFixed(2)} ${d.label}`
+          });
+        }
+
+        const actions = body.createDiv({ cls: "fs-rec-actions" });
+        if (this.recsSubTab === "picks") {
+          const addBtn = actions.createEl("button", {
+            cls: "fs-btn " + (inLib ? "" : "fs-btn-accent"),
+            text: inLib ? "✓ In library" : "+ Watchlist"
+          });
+          addBtn.disabled = inLib;
+          addBtn.onclick = async (e) => {
+            e.stopPropagation();
+            if (!inLib) await this.addRecToWatchlist(rec);
+          };
+          const passBtn = actions.createEl("button", {
+            cls: "fs-btn fs-btn-quiet",
+            text: "Pass",
+            attr: { title: "Hide from recommendations" }
+          });
+          passBtn.onclick = async (e) => {
+            e.stopPropagation();
+            await this.dismissRec(rec);
+          };
+        } else if (existingFilm) {
+          const openBtn = actions.createEl("button", { cls: "fs-btn fs-btn-accent", text: "Open note" });
+          openBtn.onclick = (e) => {
+            e.stopPropagation();
+            this.app.workspace.getLeaf("tab").openFile(existingFilm.file);
+          };
+        }
+      }
+    }
+
+    // Provenance footnote (dim, once)
+    if (this.recsData.generated_at) {
+      const genDate = String(this.recsData.generated_at).slice(0, 10);
+      const st = this.recsData.library_stats || {};
+      main.createDiv({
+        cls: "fs-rec-footnote",
+        text: `Updated ${genDate} · Trained on ${st.uncensored_train || 0} rated titles · ${filtered.length} shown`
+      });
+    }
+
+    const selected = filtered.find(it => it.imdb_id === this.selectedRecId);
+    if (selected) this.renderRecSidebar(workspace, selected, existingImdb, existingByTitle, allFilms);
+  }
+
+  renderRecSidebar(workspace, rec, existingImdb, existingByTitle, allFilms) {
+    const side = workspace.createDiv({ cls: "fs-sidebar" });
+    side.createEl("button", { cls: "fs-btn", text: "✕ Close details" }).onclick = () => { this.selectedRecId = null; this.render(); };
+
+    const existingFilm = existingByTitle.get((rec.title || "").toLowerCase().trim()) || allFilms.find(f => String(f.imdb || "").includes(rec.imdb_id));
+    const inLib = Boolean(existingFilm) || existingImdb.has(rec.imdb_id);
+
+    const top = side.createDiv({ cls: "fs-side-top" });
+    const cov = top.createDiv({ cls: "fs-side-cover" });
+    const imgUrl = (existingFilm ? this.resolveCoverUrl(existingFilm.omslag) : "") || rec.poster_url || "";
+    if (imgUrl) cov.createEl("img", { attr: { src: imgUrl } }); else cov.createSpan({ text: "🎬" });
+
+    const info = top.createDiv({ cls: "fs-side-info" });
+    info.createEl("h3", { text: rec.title });
+    info.createEl("p", {
+      text: [rec.year, rec.director, rec.runtime ? `${rec.runtime} min` : ""].filter(Boolean).join(" • ")
+    });
+    if (rec.type === "series") {
+      const sLine = formatSeriesBadge(rec.seasons, rec.episodes, rec.series_status);
+      if (sLine) info.createEl("p", { cls: "fs-series-line", text: sLine });
+    }
+    if (rec.cast) info.createEl("p", { cls: "fs-cast-line", text: rec.cast });
+
+    const acts = info.createDiv({ cls: "fs-side-actions" });
+    if (existingFilm) {
+      acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "📄 Open note" }).onclick = () => this.app.workspace.getLeaf("tab").openFile(existingFilm.file);
+    } else {
+      acts.createEl("button", { cls: "fs-btn fs-btn-accent", text: "+ Watchlist" }).onclick = () => this.addRecToWatchlist(rec);
+    }
+    if (rec.imdb_url) acts.createEl("button", { cls: "fs-btn", text: rec.imdb_rating ? `IMDb ${Number(rec.imdb_rating).toFixed(1)}` : "IMDb" }).onclick = () => this.openExternally(rec.imdb_url);
+    if (rec.rt_url) acts.createEl("button", { cls: "fs-btn", text: rec.rt_critics !== null && rec.rt_critics !== undefined ? `🍅 ${Math.round(rec.rt_critics)}%` : "🍅 RT" }).onclick = () => this.openExternally(rec.rt_url);
+
+    // Predicted fit breakdown box (click adds verifiable detail)
+    const fitBox = side.createDiv({ cls: "fs-summary-box" });
+    fitBox.createEl("label", { text: "Predicted Taste Fit" });
+    const scoreLine = fitBox.createDiv({ cls: "fs-rec-fit-line" });
+    scoreLine.createEl("strong", { text: `★ ${Number(rec.pred_score).toFixed(2)} ± ${Number(rec.pred_std).toFixed(2)}` });
+    if (rec.slow_start_flag) {
+      scoreLine.createSpan({ cls: "fs-rec-tag fs-tag-slow", text: `⚠ Slow start (${Math.round(Number(rec.p_slow_start) * 100)}%)` });
+    }
+    if (rec.streaming_label) {
+      fitBox.createDiv({ cls: "fs-online-meta", text: `Streaming: ${rec.streaming_label} (${rec.streaming_tier})` });
+    }
+    const drvList = fitBox.createDiv({ cls: "fs-rec-driver-list" });
+    for (const d of (rec.drivers || [])) {
+      const row = drvList.createDiv({ cls: "fs-rec-driver-row" });
+      row.createSpan({ text: d.label });
+      row.createSpan({ cls: d.delta >= 0 ? "pos" : "neg", text: `${d.delta >= 0 ? "+" : ""}${Number(d.delta).toFixed(2)}` });
+    }
+    if (rec.shared_fav_titles && rec.shared_fav_titles.length) {
+      fitBox.createDiv({ cls: "fs-online-meta", text: `Shared crew with: ${rec.shared_fav_titles.join(", ")}` });
+    }
+
+    if (rec.summary) {
+      const sumBox = side.createDiv({ cls: "fs-summary-box" });
+      sumBox.createEl("label", { text: "Overview" });
+      sumBox.createEl("p", { cls: "fs-summary-text", text: rec.summary });
+    }
+    if (rec.critics_consensus) {
+      const rtBox = side.createDiv({ cls: "fs-summary-box" });
+      rtBox.createEl("label", { text: "Critics Consensus" });
+      rtBox.createEl("p", { cls: "fs-summary-text", text: rec.critics_consensus });
+    }
+    if (!inLib && this.recsSubTab === "picks") {
+      side.createEl("button", { cls: "fs-btn fs-btn-quiet", text: "Pass / Hide recommendation" }).onclick = () => this.dismissRec(rec);
+    }
+  }
 }
 
 module.exports = class WatchDeckPlugin extends Plugin {
@@ -1648,6 +2063,19 @@ module.exports = class WatchDeckPlugin extends Plugin {
     this.addSettingTab(new WatchDeckSettingTab(this.app, this));
     this.addRibbonIcon("film", "Open WatchDeck", () => this.activateView());
     this.addCommand({ id: "open-library", name: "Open watch library", callback: () => this.activateView() });
+    this.addCommand({
+      id: "open-recommended",
+      name: "Open recommended shortlist",
+      callback: async () => {
+        await this.activateView();
+        const leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_WATCHDECK)[0];
+        if (leaf?.view) {
+          leaf.view.activeTab = "recommended";
+          await leaf.view.loadRecommendations(true);
+          leaf.view.render();
+        }
+      }
+    });
     this.addCommand({
       id: "enrich-all",
       name: "Refresh missing RT, overview & episode info for all notes",

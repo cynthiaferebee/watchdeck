@@ -72,6 +72,10 @@ MODEL_D2_COLS = [
     "rubric_rejector_mean",
 ]
 
+# Binary indicator columns kept at unit [0, 1] scale instead of 1/std Z-scoring
+# so rare flags (e.g. is_german at 7.6% base rate) are not amplified ~3.8x under L2 prior.
+BINARY_INDICATOR_COLS = frozenset({"is_german", "is_french", "is_subtitled_other", "is_series"})
+
 
 def load_merged_dataset() -> list[dict[str, Any]]:
     lib = json.loads((CACHE_DIR / "library_base.json").read_text(encoding="utf-8"))
@@ -261,6 +265,25 @@ def _c_index(y: np.ndarray, scores: np.ndarray) -> float:
     return conc / max(tot, 1)
 
 
+def _scale_design(
+    X_tr: np.ndarray,
+    X_ev: np.ndarray,
+    col_names: list[str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Impute median + Z-score continuous columns while preserving binary indicators at [0, 1]."""
+    imp = SimpleImputer(strategy="median")
+    X_tr_imp = imp.fit_transform(X_tr)
+    X_ev_imp = imp.transform(X_ev)
+    X_tr_s = X_tr_imp.copy()
+    X_ev_s = X_ev_imp.copy()
+    cont_idx = [j for j, c in enumerate(col_names) if c not in BINARY_INDICATOR_COLS]
+    if cont_idx:
+        scaler = StandardScaler()
+        X_tr_s[:, cont_idx] = scaler.fit_transform(X_tr_imp[:, cont_idx])
+        X_ev_s[:, cont_idx] = scaler.transform(X_ev_imp[:, cont_idx])
+    return X_tr_s, X_ev_s, X_ev_imp
+
+
 def run_cv_suite(
     uncensored_rows: list[dict[str, Any]],
     static_cols: list[str],
@@ -280,11 +303,8 @@ def run_cv_suite(
         ev_rows = [uncensored_rows[i]]
         y_tr = np.array([float(r["my_score"]) for r in tr_rows], dtype=float)
 
-        X_tr, X_ev, _, _ = _build_design(tr_rows, ev_rows, static_cols, include_graph)
-        imp = SimpleImputer(strategy="median")
-        scaler = StandardScaler()
-        X_tr_s = scaler.fit_transform(imp.fit_transform(X_tr))
-        X_ev_s = scaler.transform(imp.transform(X_ev))
+        X_tr, X_ev, col_names, _ = _build_design(tr_rows, ev_rows, static_cols, include_graph)
+        X_tr_s, X_ev_s, _ = _scale_design(X_tr, X_ev, col_names)
 
         model = BayesianRidge()
         model.fit(X_tr_s, y_tr)
@@ -312,11 +332,8 @@ def run_cv_suite(
         for tr_idx, ev_idx in splits[rep * 5 : (rep + 1) * 5]:
             tr_rows = [uncensored_rows[k] for k in tr_idx]
             ev_rows = [uncensored_rows[k] for k in ev_idx]
-            X_tr, X_ev, _, _ = _build_design(tr_rows, ev_rows, static_cols, include_graph)
-            imp = SimpleImputer(strategy="median")
-            scaler = StandardScaler()
-            X_tr_s = scaler.fit_transform(imp.fit_transform(X_tr))
-            X_ev_s = scaler.transform(imp.transform(X_ev))
+            X_tr, X_ev, col_names, _ = _build_design(tr_rows, ev_rows, static_cols, include_graph)
+            X_tr_s, X_ev_s, _ = _scale_design(X_tr, X_ev, col_names)
             model = BayesianRidge()
             model.fit(X_tr_s, y[tr_idx])
             oof[ev_idx] = model.predict(X_ev_s)
@@ -364,12 +381,7 @@ def fit_and_score_full(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     y_tr = np.array([float(r["my_score"]) for r in train_rows], dtype=float)
     X_tr, X_ev, col_names, ev_meta = _build_design(train_rows, target_rows, static_cols, include_graph)
-
-    imp = SimpleImputer(strategy="median")
-    scaler = StandardScaler()
-    X_tr_s = scaler.fit_transform(imp.fit_transform(X_tr))
-    X_ev_imp = imp.transform(X_ev)
-    X_ev_s = scaler.transform(X_ev_imp)
+    X_tr_s, X_ev_s, X_ev_imp = _scale_design(X_tr, X_ev, col_names)
 
     model = BayesianRidge()
     model.fit(X_tr_s, y_tr)
