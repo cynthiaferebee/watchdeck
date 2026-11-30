@@ -27,8 +27,26 @@ RULED_OUT_TITLES = frozenset({
 
 # Narrow safe genre exclusions for Stage 1 TMDB discovery (no liked-genre whitelisting!)
 # 27=Horror, 16=Animation, 10762=Kids, 10764=Reality, 10767=Talk, 10763=News,
-# 10766=Soap, 10751=Family, 10402=Music
-EXCLUDED_TMDB_GENRE_IDS = frozenset({27, 16, 10762, 10764, 10767, 10763, 10766, 10751, 10402})
+# 10766=Soap, 10751=Family, 10402=Music, 10752=War (movie war combat; TV 10768 War & Politics stays!)
+EXCLUDED_TMDB_GENRE_IDS = frozenset({27, 16, 10762, 10764, 10767, 10763, 10766, 10751, 10402, 10752})
+
+# Era & war/WWII ranking balance (user feedback 2026-11-30):
+# - 80% of recommendations from within the last 20 years, up to 20% high-bar "gems" from any earlier decade
+# - Dampen straight WWII / battlefield war dramas unless clearly espionage/double-life tradecraft
+RECENT_WINDOW_YEARS = 20
+VINTAGE_MAX_SHARE = 0.20
+VINTAGE_HURDLE_20_34 = -0.09
+VINTAGE_HURDLE_35_PLUS = -0.14
+VINTAGE_MIN_QUANTILE = 0.70
+WAR_WWII_PENALTY = -0.25
+WAR_WWII_SPY_EXEMPT_THRESHOLD = 0.45
+WAR_WWII_PATTERN = (
+    r"\b(world war|wwii|ww2|wwi|ww1|nazi|nazis|holocaust|auschwitz|ss officer|ss officers|"
+    r"wehrmacht|u-boat|third reich|battlefield|soldiers|platoon|warfare|hitler|stalingrad|"
+    r"normandy|d-day|allied forces|infantry|trench warfare|western front|eastern front|"
+    r"luftwaffe|gestapo|concentration camp|war crimes|vietnam war|korean war|gulf war|"
+    r"iraq war|afghanistan war|military combat|war film|war drama)\b"
+)
 
 # US TMDB watch provider IDs for Active & Burst discovery lanes
 US_ACTIVE_PROVIDER_IDS = "8|9|15|1899|386"  # Netflix, Prime Video, Hulu, Max, Peacock

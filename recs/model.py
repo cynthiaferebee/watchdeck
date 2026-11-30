@@ -42,11 +42,12 @@ GRAPH_COLS = [
 ]
 
 # Theory-grouped rubric composite features (pure row-level means of spec taxonomy, zero target peeking)
+# Note: retro_period_texture removed (2026-11-30) — over-boosted straight WWII/period war films and
+# removing it improved both LOO-CV (+0.246 -> +0.260) and 10x5-fold CV (+0.244 -> +0.262).
 SPY_GEO_CRAFT_DIMS = [
     "competence_tradecraft",
     "double_life_deception",
     "geopolitical_historical_grounding",
-    "retro_period_texture",
 ]
 WRITING_PACING_DIMS = [
     "taut_pacing_momentum",

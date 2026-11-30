@@ -8,6 +8,7 @@ import json
 import math
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from config import (
@@ -16,15 +17,22 @@ from config import (
     EXCLUDED_TMDB_GENRE_IDS,
     IMDB_DIR,
     PLUGIN_DATA_PATH,
+    RECENT_WINDOW_YEARS,
     RULED_OUT_TITLES,
     TMDB_DIR,
     US_ACTIVE_PROVIDER_IDS,
     US_BURST_PROVIDER_IDS,
+    VINTAGE_MAX_SHARE,
 )
 from fetch_tmdb import _classify_streaming, _extract_crew, _tmdb_get, get_tmdb_api_key
 
 TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500"
 EXCLUDED_GENRES_CSV = ",".join(str(g) for g in sorted(EXCLUDED_TMDB_GENRE_IDS))
+EXCLUDED_DISCOVER_GENRES_CSV = ",".join(str(g) for g in sorted(EXCLUDED_TMDB_GENRE_IDS | {99}))  # also omit bulk docs from Discover
+
+
+def _recent_cutoff_year() -> int:
+    return datetime.now(timezone.utc).year - RECENT_WINDOW_YEARS
 
 
 def _norm_title(s: str) -> str:
@@ -121,67 +129,97 @@ def _lane_tmdb_discover(api_key: str) -> list[tuple[str, int, str]]:
             if key not in found:
                 found[key] = lane
 
+    cutoff_year = _recent_cutoff_year()
+    recent_date = f"{cutoff_year}-01-01"
+    classic_before = f"{cutoff_year - 1}-12-31"
+
     queries: list[tuple[str, str, dict[str, Any], int]] = [
-        # English & general high-craft TV on Active US services
+        # --- Recent (within 20 years) lanes (~80% target) ---
+        # English & general high-craft TV on Active US services (last 20 years)
         ("tv", "discover_active_tv", {
             "watch_region": "US",
             "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
             "vote_average.gte": 7.4,
             "vote_count.gte": 150,
             "sort_by": "vote_average.desc",
         }, 3),
-        # Recent popular/acclaimed TV on Active US services (2020-2026)
+        # Recent popular/acclaimed TV on Active US services (2020-present)
         ("tv", "discover_active_recent_tv", {
             "watch_region": "US",
             "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
             "first_air_date.gte": "2020-01-01",
             "vote_average.gte": 7.2,
             "vote_count.gte": 80,
             "sort_by": "popularity.desc",
         }, 2),
-        # High-craft Movies on Active US services
+        # High-craft Movies on Active US services (last 20 years)
         ("movie", "discover_active_movie", {
             "watch_region": "US",
             "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "primary_release_date.gte": recent_date,
             "vote_average.gte": 7.3,
             "vote_count.gte": 400,
             "sort_by": "vote_average.desc",
         }, 2),
-        # Burst services (Apple TV+, BritBox) TV
+        # Burst services (Apple TV+, BritBox) TV (last 20 years)
         ("tv", "discover_burst_tv", {
             "watch_region": "US",
             "with_watch_providers": US_BURST_PROVIDER_IDS,
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
             "vote_average.gte": 7.3,
             "vote_count.gte": 60,
             "sort_by": "vote_average.desc",
         }, 2),
-        # Dedicated German-language scripted TV & Movies (lower vote floor per spec!)
+        # Dedicated German-language scripted TV & Movies (last 20 years)
         ("tv", "discover_german_tv", {
             "with_original_language": "de",
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
             "vote_average.gte": 6.8,
             "vote_count.gte": 25,
             "sort_by": "vote_average.desc",
         }, 3),
         ("movie", "discover_german_movie", {
             "with_original_language": "de",
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "primary_release_date.gte": recent_date,
             "vote_average.gte": 7.1,
             "vote_count.gte": 80,
             "sort_by": "vote_average.desc",
-        }, 1),
-        # Dedicated French-language scripted TV (lower vote floor per spec!)
+        }, 2),
+        # Dedicated French-language scripted TV (last 20 years)
         ("tv", "discover_french_tv", {
             "with_original_language": "fr",
-            "without_genres": EXCLUDED_GENRES_CSV,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
             "vote_average.gte": 7.0,
             "vote_count.gte": 35,
             "sort_by": "vote_average.desc",
         }, 2),
+        # --- All-time Classic Gems (>20 years old, higher quality bar, ~20% target) ---
+        ("tv", "discover_classic_gems_tv", {
+            "watch_region": "US",
+            "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.lte": classic_before,
+            "vote_average.gte": 7.9,
+            "vote_count.gte": 300,
+            "sort_by": "vote_average.desc",
+        }, 1),
+        ("movie", "discover_classic_gems_movie", {
+            "watch_region": "US",
+            "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "primary_release_date.lte": classic_before,
+            "vote_average.gte": 7.9,
+            "vote_count.gte": 1500,
+            "sort_by": "vote_average.desc",
+        }, 1),
     ]
 
     for media, lane, params, max_pages in queries:
@@ -420,7 +458,8 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
             if item:
                 details_list.append(item)
 
-    # Hygiene & tiered quality/vote floors (per design spec)
+    # Hygiene & tiered quality/vote floors (per design spec + 80/20 era balance)
+    cutoff_year = _recent_cutoff_year()
     clean: dict[str, dict[str, Any]] = {}
     for item in details_list:
         iid = item.get("imdb_id")
@@ -430,6 +469,10 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
         if not tnorm or tnorm in tracked_titles or tnorm in RULED_OUT_TITLES:
             continue
         if set(item.get("tmdb_genre_ids") or []) & EXCLUDED_TMDB_GENRE_IDS:
+            continue
+        # Exclude archival war/history documentaries at Stage 1
+        gnames = set(item.get("tmdb_genres") or [])
+        if "Documentary" in gnames and (gnames & {"War", "War & Politics", "History"}):
             continue
         # Exclude stand-up comedy specials / short films / coming-of-age keyword tags
         kw_set = set(item.get("keywords") or [])
@@ -446,19 +489,20 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
         imdb_rating, imdb_votes = imdb_info
         yr = item.get("year") or 0
         lang = item.get("original_language") or ""
-        is_recent = yr >= 2025
+        is_brand_new = yr >= 2025
+        is_vintage = bool(yr and yr < cutoff_year)
 
-        # Tiered quality & vote floors by language (spec § 3 Stage 1)
+        # Tiered quality & vote floors by language + stricter "gem" bar for titles >20 yrs old
         if lang in ("de", "fr"):
-            min_r = 6.6
-            min_v = 500 if is_recent else 1000
+            min_r = 7.5 if is_vintage else 6.6
+            min_v = 5000 if is_vintage else (500 if is_brand_new else 1000)
         elif lang == "en":
-            min_r = 7.0
-            min_v = 1500 if is_recent else 5000
+            min_r = 7.8 if is_vintage else 7.0
+            min_v = 15000 if is_vintage else (1500 if is_brand_new else 5000)
         else:
             # Other subtitled languages: higher quality bar (preserves hits like Borgen/Fauda-tier)
-            min_r = 7.5
-            min_v = 8000 if not is_recent else 2000
+            min_r = 8.0 if is_vintage else 7.5
+            min_v = 20000 if is_vintage else (8000 if not is_brand_new else 2000)
 
         if imdb_rating < min_r or imdb_votes < min_v:
             continue
@@ -468,7 +512,8 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
         item["log_imdb_votes"] = round(math.log1p(imdb_votes), 4)
         clean[iid] = item
 
-    # Balanced pool selection up to max_candidates: preserve German/French + fav neighbors + Active streaming
+    # Balanced pool selection up to max_candidates: preserve German/French + fav neighbors + Active streaming,
+    # enforcing at least 80% recent (within 20 years) and at most 20% vintage gems (>20 years old).
     def _priority(it: dict[str, Any]) -> float:
         p = float(it["imdb_rating"])
         if it["is_german"]:
@@ -485,7 +530,20 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
             p += 0.8
         return p
 
-    pool_sorted = sorted(clean.values(), key=_priority, reverse=True)[:max_candidates]
+    recent_pool = sorted(
+        [x for x in clean.values() if not (x.get("year") and int(x["year"]) < cutoff_year)],
+        key=_priority,
+        reverse=True,
+    )
+    vintage_pool = sorted(
+        [x for x in clean.values() if x.get("year") and int(x["year"]) < cutoff_year],
+        key=_priority,
+        reverse=True,
+    )
+    max_vintage = int(round(max_candidates * VINTAGE_MAX_SHARE))
+    picked_recent = recent_pool[: max_candidates - min(max_vintage, len(vintage_pool))]
+    picked_vintage = vintage_pool[: max_candidates - len(picked_recent)]
+    pool_sorted = picked_recent + picked_vintage
     out_path = CACHE_DIR / "candidates_pool.json"
     out_path.write_text(json.dumps(pool_sorted, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -493,9 +551,11 @@ def discover_candidates(max_candidates: int = 200, force: bool = False) -> list[
     fr_c = sum(1 for x in pool_sorted if x["is_french"])
     sub_c = sum(1 for x in pool_sorted if x["is_subtitled_other"])
     act_c = sum(1 for x in pool_sorted if x["streaming_tier"] == "Active")
+    vin_c = sum(1 for x in pool_sorted if x.get("year") and int(x["year"]) < cutoff_year)
     print(
         f"Stage 1 discovered {len(pool_sorted)} clean candidates (from {len(raw_seeds)} seeds) "
-        f"in {time.perf_counter()-t0:.1f}s | active={act_c}, de={de_c}, fr={fr_c}, sub_other={sub_c}"
+        f"in {time.perf_counter()-t0:.1f}s | active={act_c}, de={de_c}, fr={fr_c}, sub_other={sub_c}, "
+        f"vintage(<{cutoff_year})={vin_c}/{len(pool_sorted)}"
     )
     return pool_sorted
 

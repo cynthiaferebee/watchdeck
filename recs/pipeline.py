@@ -18,9 +18,17 @@ from config import (
     DRIVER_LABELS,
     ONBOARDING_RUBRIC_KEY,
     PLUGIN_DATA_PATH,
+    RECENT_WINDOW_YEARS,
     RECS_JSON_PATH,
     RUBRIC_QUESTIONS,
     TASTE_RUBRIC_KEYS,
+    VINTAGE_HURDLE_20_34,
+    VINTAGE_HURDLE_35_PLUS,
+    VINTAGE_MAX_SHARE,
+    VINTAGE_MIN_QUANTILE,
+    WAR_WWII_PATTERN,
+    WAR_WWII_PENALTY,
+    WAR_WWII_SPY_EXEMPT_THRESHOLD,
 )
 from discover import discover_candidates
 from fetch_dossiers import BROWSER_UA, _clean_text, _extract_wiki_sections, _fetch_rt_snippets, _find_wiki_page, _http_get
@@ -41,8 +49,69 @@ REJECTOR_GATES: dict[str, float] = {
 }
 
 
+WAR_WWII_RE = re.compile(WAR_WWII_PATTERN, re.I)
+
+
 def _norm_title(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def _is_war_wwii_drama(cand: dict[str, Any], dos: dict[str, Any], rub: dict[str, Any]) -> bool:
+    """Flag straight WWII / military-combat war titles while exempting true spy/double-life thrillers."""
+    spy_prob = float(rub.get("double_life_deception", 0.0))
+    if spy_prob >= WAR_WWII_SPY_EXEMPT_THRESHOLD:
+        return False
+    genres = set(cand.get("tmdb_genres") or [])
+    if "War" in genres:
+        return True
+    lead = ((dos.get("wiki") or {}).get("lead") or "")[:800]
+    blob = f"{cand.get('title', '')} {cand.get('summary', '')} {lead}"
+    return bool(WAR_WWII_RE.search(blob))
+
+
+def _pace_era_80_20(
+    items: list[dict[str, Any]],
+    cand_by_id: dict[str, dict[str, Any]],
+    cutoff_year: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Keep >=80% of picks within the last 20 years and <=20% high-bar vintage gems at every prefix."""
+    recent_q = [s for s in items if not s.get("is_vintage")]
+    if not recent_q:
+        return items[:limit]
+
+    recent_scores = [float(s["pred_score"]) for s in recent_q]
+    vintage_floor = float(np.percentile(recent_scores, VINTAGE_MIN_QUANTILE * 100.0))
+
+    vintage_q = [
+        s for s in items
+        if s.get("is_vintage")
+        and not cand_by_id[s["imdb_id"]].get("is_war_wwii")
+        and float(s["pred_score"]) >= vintage_floor
+    ]
+    vintage_q.sort(key=lambda d: (-float(d["rank_score"]), -float(d["pred_score"])))
+
+    slot_stride = max(1, int(round(1.0 / VINTAGE_MAX_SHARE)))  # 5 -> max 1 gem per 5 slots (20%)
+    merged: list[dict[str, Any]] = []
+    ri = 0
+    vi = 0
+    v_used = 0
+    while len(merged) < limit and (ri < len(recent_q) or vi < len(vintage_q)):
+        next_slot = len(merged) + 1
+        can_take_vintage = vi < len(vintage_q) and (v_used + 1) <= (next_slot // slot_stride)
+        if can_take_vintage and (
+            ri >= len(recent_q)
+            or float(vintage_q[vi]["rank_score"]) >= float(recent_q[ri]["rank_score"]) - 0.03
+        ):
+            merged.append(vintage_q[vi])
+            vi += 1
+            v_used += 1
+        elif ri < len(recent_q):
+            merged.append(recent_q[ri])
+            ri += 1
+        else:
+            break
+    return merged
 
 
 def _lookup_rt_scores(title: str, year: int | None, media_type: str) -> dict[str, Any]:
@@ -362,6 +431,10 @@ def run_full_pipeline(
         if any(float(rub.get(k, 0.0)) >= thresh for k, thresh in REJECTOR_GATES.items()):
             rejected_count += 1
             continue
+        gnames = set(c.get("tmdb_genres") or [])
+        if "Documentary" in gnames and (gnames & {"War", "War & Politics", "History"}):
+            rejected_count += 1
+            continue
         rt_c = dos.get("rt_critics")
         if rt_c is not None and rt_c < 70:
             rejected_count += 1
@@ -371,6 +444,7 @@ def run_full_pipeline(
         row["watch_status"] = "Candidate"
         row["my_score"] = None
         row["is_series"] = 1.0 if c.get("type") == "series" else 0.0
+        row["is_war_wwii"] = _is_war_wwii_drama(c, dos, rub)
         row["rt_critics"] = rt_c
         row["rt_audience"] = dos.get("rt_audience")
         row["rt_gap"] = (
@@ -413,7 +487,6 @@ def run_full_pipeline(
     for lst in (scored_cands, scored_hard, scored_wl):
         for item in lst:
             item.update(onb_all.get(item["imdb_id"], {}))
-        lst.sort(key=lambda d: (-d["pred_score"], -(d.get("rt_critics") or 0)))
 
     # Map rows by imdb_id for export enrichment
     cand_by_id = {r["imdb_id"]: r for r in cand_rows}
@@ -423,17 +496,45 @@ def run_full_pipeline(
         if not r.get("poster_url"):
             r["poster_url"] = ""
 
+    # Apply war/WWII dampener + higher vintage bar (>20 yrs old) for candidate ranking
+    now_year = datetime.now(timezone.utc).year
+    cutoff_year = now_year - RECENT_WINDOW_YEARS
+    for item in scored_cands:
+        raw = cand_by_id[item["imdb_id"]]
+        yr = int(raw.get("year") or now_year)
+        age = max(0, now_year - yr)
+        war_pen = WAR_WWII_PENALTY if raw.get("is_war_wwii") else 0.0
+        if age >= 35:
+            age_pen = VINTAGE_HURDLE_35_PLUS
+        elif age >= RECENT_WINDOW_YEARS:
+            age_pen = VINTAGE_HURDLE_20_34
+        else:
+            age_pen = 0.0
+        item["is_vintage"] = yr < cutoff_year
+        item["rank_score"] = round(float(item["pred_score"]) + war_pen + age_pen, 4)
+
+    scored_cands.sort(key=lambda d: (-d["rank_score"], -d["pred_score"], -(d.get("rt_critics") or 0)))
+    for lst in (scored_hard, scored_wl):
+        lst.sort(key=lambda d: (-d["pred_score"], -(d.get("rt_critics") or 0)))
+
     # Deduplicate same normalized title (e.g. Das Boot 1981 film vs 1985 miniseries), keeping top-ranked
     seen_titles: set[str] = set()
-    exported_picks: list[dict[str, Any]] = []
+    deduped_cands: list[dict[str, Any]] = []
     for s in scored_cands:
         tn = _norm_title(s["title"])
         if tn in seen_titles:
             continue
         seen_titles.add(tn)
-        exported_picks.append(_export_item(s, cand_by_id[s["imdb_id"]]))
-        if len(exported_picks) >= 120:
-            break
+        deduped_cands.append(s)
+
+    # Enforce 80/20 era balance independently on main EN/DE/FR feed and subtitled-other feed
+    main_deduped = [s for s in deduped_cands if not cand_by_id[s["imdb_id"]].get("is_subtitled_other")]
+    sub_deduped = [s for s in deduped_cands if cand_by_id[s["imdb_id"]].get("is_subtitled_other")]
+    paced_main = _pace_era_80_20(main_deduped, cand_by_id, cutoff_year, limit=105)
+    paced_sub = _pace_era_80_20(sub_deduped, cand_by_id, cutoff_year, limit=25)
+    # Keep main EN/DE/FR picks in exact 80/20 paced order, append subtitled picks after (UI filters by tab)
+    paced_all = (paced_main + paced_sub)[:120]
+    exported_picks = [_export_item(s, cand_by_id[s["imdb_id"]]) for s in paced_all]
     exported_wl = [_export_item(s, lib_by_id[s["imdb_id"]]) for s in scored_wl]
     exported_retries = [_export_item(s, lib_by_id[s["imdb_id"]]) for s in scored_hard]
 
