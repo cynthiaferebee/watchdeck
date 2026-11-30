@@ -48,8 +48,11 @@ SEASON_SPLIT_OVERRIDES = {
 GENERIC_GENRES = {"", "movie", "tv series", "series", "film", "uncategorized"}
 
 
-def http_get(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+WIKI_UA = "WatchdeckEnricher/1.0 (https://github.com/cynthiaferebee/watchdeck)"
+
+
+def http_get(url, timeout=15, ua=None):
+    req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read().decode("utf-8", "ignore")
 
@@ -80,13 +83,14 @@ def yaml_quote(s):
 def fetch_wiki_summary(title, year=None, media_type="movie", exact_title=None):
     try:
         if exact_title:
-            st, body = http_get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(exact_title)}")
+            st, body = http_get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(exact_title)}", ua=WIKI_UA)
             if st == 200:
                 return strip_html(json.loads(body).get("extract", ""))
         hint = "TV series" if media_type == "series" else "film"
         q = f"{title} {year or ''} {hint}".strip()
         st, body = http_get(
-            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote(q)}&srlimit=3&format=json"
+            f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote(q)}&srlimit=3&format=json",
+            ua=WIKI_UA,
         )
         if st != 200:
             return ""
@@ -94,7 +98,7 @@ def fetch_wiki_summary(title, year=None, media_type="movie", exact_title=None):
         if not hits:
             return ""
         wtitle = hits[0]["title"].replace(" ", "_")
-        st2, body2 = http_get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(wtitle)}")
+        st2, body2 = http_get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(wtitle)}", ua=WIKI_UA)
         if st2 == 200:
             return strip_html(json.loads(body2).get("extract", ""))
     except Exception:
