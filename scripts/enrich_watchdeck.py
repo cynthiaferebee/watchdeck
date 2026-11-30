@@ -336,6 +336,35 @@ def enrich_note(path, dry_run=False, overwrite=False):
     imdb_m = re.search(r"(tt\d+)", imdb)
     imdb_id = imdb_m.group(1) if imdb_m else ""
 
+    def is_empty(k):
+        v = fm.get(k, "").strip().strip('"').strip("'")
+        return v == ""
+
+    needs_fetch = overwrite or is_empty("rt_critics") or is_empty("summary") or (mtype == "series" and (is_empty("seasons") or is_empty("episodes"))) or bool(re.search(r"^\(\(summar[y]?\}\}[ \t]*$", body, flags=re.M))
+    if not needs_fetch:
+        return {
+            "file": os.path.basename(path),
+            "title": title,
+            "type": mtype,
+            "year": year,
+            "status": fm.get("watch_status", "").strip().strip('"'),
+            "my_score": fm.get("my_score", "").strip(),
+            "imdb_id": imdb_id,
+            "rt_critics": int(fm["rt_critics"]) if fm.get("rt_critics", "").isdigit() else None,
+            "rt_audience": int(fm["rt_audience"]) if fm.get("rt_audience", "").isdigit() else None,
+            "rt_url": fm.get("rt_url", "").strip().strip('"'),
+            "seasons": int(fm["seasons"]) if fm.get("seasons", "").isdigit() else None,
+            "episodes": int(fm["episodes"]) if fm.get("episodes", "").isdigit() else None,
+            "series_status": fm.get("series_status", "").strip().strip('"'),
+            "genre": strip_wikilink(fm.get("genre", "")),
+            "director": strip_wikilink(fm.get("director", "")),
+            "runtime": int(fm["runtime"]) if fm.get("runtime", "").isdigit() else None,
+            "summary": fm.get("summary", "").strip().strip('"'),
+            "updated_fields": [],
+            "body_fixed": False,
+            "changed": False,
+        }
+
     ov = SEASON_SPLIT_OVERRIDES.get(imdb_id)
     rt = fetch_rt(title, year, mtype, cast, override_url=ov["rt_url"] if ov else None)
     tv = None
@@ -356,10 +385,6 @@ def enrich_note(path, dry_run=False, overwrite=False):
         summary = tv["summary"]
     if not summary:
         summary = fetch_wiki_summary(title, year, mtype)
-
-    def is_empty(k):
-        v = fm.get(k, "").strip().strip('"').strip("'")
-        return v == ""
 
     updates = {}
     if rt:
