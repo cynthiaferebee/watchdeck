@@ -1,0 +1,143 @@
+"""Configuration and 22-dimension System One rubric for WatchDeck recommendation pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+VAULT_MOVIES_DIR = Path("/Users/mommy/Documents/HELIUM/Movies & TV")
+RECS_DIR = Path(__file__).resolve().parent
+CACHE_DIR = RECS_DIR / ".cache"
+IMDB_DIR = CACHE_DIR / "imdb"
+DOSSIER_DIR = CACHE_DIR / "dossiers"
+TMDB_DIR = CACHE_DIR / "tmdb"
+
+DECISION_ENDPOINT = "http://big-boy:8190/v1/decisions"
+DECISION_MODEL = "LiquidAI/d1-2B-MLX-fp16"
+
+WIKI_USER_AGENT = (
+    "WatchDeckRecs/0.1 (personal non-commercial media analytics; "
+    "https://github.com/cynthiaferebee/watchdeck)"
+)
+
+# Streaming subscriptions (US JustWatch / TMDB provider names, lowercased substrings)
+ACTIVE_PROVIDERS = (
+    "netflix",
+    "amazon prime video",
+    "prime video",
+    "hulu",
+    "max",
+    "hbo max",
+    "peacock",
+)
+
+BURST_PROVIDERS = (
+    "apple tv",
+    "britbox",
+    "paramount",
+    "starz",
+    "showtime",
+    "mgm+",
+    "amc+",
+    "acorn",
+    "mubi",
+    "criterion",
+)
+
+# 22-dimension System One rubric (verbatim dimension names from design spec)
+RUBRIC_QUESTIONS: dict[str, str] = {
+    # Story mechanics (7)
+    "competence_tradecraft": (
+        "Does this show or film foreground professional competence, specialized tradecraft, "
+        "procedural skill, investigative rigor, or tactical problem-solving?"
+    ),
+    "double_life_deception": (
+        "Does the story revolve around a double life, undercover identity, espionage, "
+        "infiltration, or sustained high-stakes deception?"
+    ),
+    "geopolitical_historical_grounding": (
+        "Is the story grounded in geopolitics, Cold War or intelligence history, statecraft, "
+        "foreign policy, or real-world political/historical conflicts?"
+    ),
+    "institutional_power_dynamics": (
+        "Does the plot focus on institutional power dynamics, bureaucratic maneuvering, "
+        "backroom politics, legal/corporate/government hierarchy, or systemic intrigue?"
+    ),
+    "crime_heist_con": (
+        "Does the premise center on organized crime, criminal enterprises, heists, "
+        "cons, money laundering, or morally compromised underworld schemes?"
+    ),
+    "retro_period_texture": (
+        "Does the show or film feature rich historical or retro period texture "
+        "(e.g., 20th-century, Cold War, mid-century, or vintage era setting and detail)?"
+    ),
+    "grounded_speculative_premise": (
+        "Does it feature a grounded, conceptually clever speculative, sci-fi, or high-concept "
+        "premise played seriously for character or philosophical weight rather than pure spectacle?"
+    ),
+    # Tone & writing (from critic reception) (6)
+    "contrarian_headstrong_lead": (
+        "Does it feature a contrarian, headstrong, iconoclastic, fiercely independent, "
+        "or rule-breaking protagonist who refuses to go along with the crowd?"
+    ),
+    "moral_ambiguity": (
+        "Do the story and reception emphasize deep moral ambiguity, ethically compromised "
+        "protagonists, antiheroes, or gray-area choices rather than clear-cut heroes vs. villains?"
+    ),
+    "dark_unpc_ironic_wit": (
+        "Do critics or descriptions highlight sharp, dark, irreverent, cynical, satirical, "
+        "dry, or un-PC ironic wit and dark comedy?"
+    ),
+    "dialogue_writing_praise": (
+        "Do critics specifically praise the screenplay, razor-sharp dialogue, tight writing, "
+        "character depth, or storytelling craft as standout strengths?"
+    ),
+    "taut_pacing_momentum": (
+        "Do critics describe the pacing as taut, propulsive, suspenseful, addictive, "
+        "or tightly plotted with strong episode-to-episode momentum?"
+    ),
+    "original_unpredictable_premise": (
+        "Do critics praise the show or film as notably original, inventive, genre-bending, "
+        "surprising, or unpredictable rather than formulaic?"
+    ),
+    # Observed rejector detectors (8)
+    "populist_anticorporate_thesis": (
+        "Is the central thesis built around populist anger, simplistic anti-corporate/anti-capitalist "
+        "rebellion, or heavy-handed 'evil corporation vs. the little guy' messaging?"
+    ),
+    "secondhand_cringe_embarrassment": (
+        "Does the humor or tension rely heavily on excruciating secondhand-embarrassment cringe, "
+        "awkward social humiliation, or painful real-person pranks?"
+    ),
+    "cold_detached_aesthetic": (
+        "Do critics describe the tone or pacing as chilly, icy, emotionally detached, "
+        "self-consciously austere, overly slow, or prioritizing cold visual style over warmth/momentum?"
+    ),
+    "action_heavy_gunplay": (
+        "Is it primarily an action-forward thriller driven by frequent gunplay, tactical shootouts, "
+        "explosions, or combat set pieces rather than cerebral intrigue?"
+    ),
+    "gory_medical": (
+        "Does it feature graphic, gory, or intense emergency-room medical trauma, surgeries, "
+        "or visceral clinical procedures as a core element?"
+    ),
+    "coming_of_age": (
+        "Is it primarily a coming-of-age story, teen drama, high-school/college youth story, "
+        "or centered on adolescent growing pains?"
+    ),
+    "soapy_melodrama": (
+        "Do critics or descriptions note soapy melodrama, contrived romantic triangles, "
+        "or overwrought relationship soap-opera tropes?"
+    ),
+    "idealistic_earnest_preachy": (
+        "Is the tone notably earnest, idealistic, sentimental, inspirational, feel-good, "
+        "or morally preachy/didactic?"
+    ),
+    # Onboarding friction detector (separate head — NOT in taste penalty) (1)
+    "slow_burn_ep1_3_onboarding": (
+        "Do critics or reception notes indicate a slow-burn start, dense world-building, "
+        "confusing or sluggish opening episodes (episodes 1-3), or that it requires patience before clicking?"
+    ),
+}
+
+TASTE_RUBRIC_KEYS = [k for k in RUBRIC_QUESTIONS if k != "slow_burn_ep1_3_onboarding"]
+ONBOARDING_RUBRIC_KEY = "slow_burn_ep1_3_onboarding"

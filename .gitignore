@@ -11,3 +11,10 @@ desktop.ini
 # Build / Node artifacts
 node_modules/
 npm-debug.log*
+
+# Python recommendation pipeline artifacts & caches
+recs/.venv/
+recs/.cache/
+recs/**/__pycache__/
+*.pyc
+.pytest_cache/
