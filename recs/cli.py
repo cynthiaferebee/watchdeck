@@ -21,6 +21,7 @@ Commands:
   watchrecs watchlist  Show your Watchlist ranked by predicted fit
   watchrecs retries    Show your 'Hard to get into' shows ranked by retry value
   watchrecs refresh    Re-run full TMDB + IMDb discovery for fresh candidates
+  watchrecs check ...  Spot-check any movie or show (e.g. watchrecs check Ludwig 2024)
   watchrecs backtest   Run LOO-CV & 10x5-fold ablation check on your rated library
   watchrecs open       Open WatchDeck in Obsidian (HELIUM vault)
   watchrecs help       Show this help
@@ -96,6 +97,20 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in ("retries", "retry", "hard"):
         data = _load_recs()
         _print_table("Your 'Hard to get into' Shows Ranked by Retry Fit", data.get("retries_ranked") or [], limit=15)
+        return 0
+
+    if cmd == "check":
+        rest = args[1:]
+        if not rest:
+            print("Usage: watchrecs check <title> [year]")
+            return 1
+        year = None
+        if len(rest) >= 2 and rest[-1].isdigit() and len(rest[-1]) == 4:
+            year = int(rest[-1])
+            query = " ".join(rest[:-1])
+        else:
+            query = " ".join(rest)
+        rec_pipeline.spot_check_title(query, target_year=year)
         return 0
 
     if cmd == "backtest":

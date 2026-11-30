@@ -155,6 +155,16 @@ def _lane_tmdb_discover(api_key: str) -> list[tuple[str, int, str]]:
             "vote_count.gte": 80,
             "sort_by": "popularity.desc",
         }, 2),
+        # Widely loved TV on Active US services (catches 7.3-8.0 smart comedies/sci-fi/mysteries like Upload)
+        ("tv", "discover_active_popular_tv", {
+            "watch_region": "US",
+            "with_watch_providers": US_ACTIVE_PROVIDER_IDS,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
+            "vote_average.gte": 7.3,
+            "vote_count.gte": 250,
+            "sort_by": "vote_count.desc",
+        }, 2),
         # High-craft Movies on Active US services (last 20 years)
         ("movie", "discover_active_movie", {
             "watch_region": "US",
@@ -165,7 +175,7 @@ def _lane_tmdb_discover(api_key: str) -> list[tuple[str, int, str]]:
             "vote_count.gte": 400,
             "sort_by": "vote_average.desc",
         }, 2),
-        # Burst services (Apple TV+, BritBox) TV (last 20 years)
+        # Burst services (Apple TV+, BritBox) TV (last 20 years — acclaimed + popular)
         ("tv", "discover_burst_tv", {
             "watch_region": "US",
             "with_watch_providers": US_BURST_PROVIDER_IDS,
@@ -174,6 +184,15 @@ def _lane_tmdb_discover(api_key: str) -> list[tuple[str, int, str]]:
             "vote_average.gte": 7.3,
             "vote_count.gte": 60,
             "sort_by": "vote_average.desc",
+        }, 3),
+        ("tv", "discover_burst_popular_tv", {
+            "watch_region": "US",
+            "with_watch_providers": US_BURST_PROVIDER_IDS,
+            "without_genres": EXCLUDED_DISCOVER_GENRES_CSV,
+            "first_air_date.gte": recent_date,
+            "vote_average.gte": 7.2,
+            "vote_count.gte": 40,
+            "sort_by": "popularity.desc",
         }, 2),
         # Dedicated German-language scripted TV & Movies (last 20 years)
         ("tv", "discover_german_tv", {
@@ -250,7 +269,7 @@ def _lane_tmdb_favorite_neighbors(
     counts: dict[tuple[str, int], int] = {}
     sources: dict[tuple[str, int], list[str]] = {}
 
-    for rec in favs[:24]:
+    for rec in favs[:36]:
         tpath = TMDB_DIR / f"{rec['imdb_id']}.json"
         if not tpath.exists():
             continue

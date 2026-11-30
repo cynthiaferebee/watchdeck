@@ -297,6 +297,8 @@ def _format_human_drivers(raw_drivers: list[dict[str, Any]], row: dict[str, Any]
             continue  # Don't clutter every English show with "-0.02 Non-German"
         elif feat == "is_subtitled_other" and contrib > 0:
             continue  # Baseline English/DE/FR doesn't need a chip
+        elif feat == "rubric_spy_geo_craft" and contrib <= 0:
+            continue  # Spy/tradecraft is an optional bonus, never a negative label
         else:
             label = pos_lbl if contrib > 0 else neg_lbl
         out.append({"label": label, "delta": round(contrib, 2)})
@@ -578,6 +580,94 @@ def run_full_pipeline(
         f"+ {len(exported_wl)} watchlist + {len(exported_retries)} retries -> {RECS_JSON_PATH}"
     )
     return payload
+
+
+def spot_check_title(query: str, target_year: int | None = None) -> dict[str, Any] | None:
+    """Spot-check any show/movie across Stage 1 discovery, Stage 2 gates, and Stage 3 Model D2."""
+    import discover as disc
+    import fetch_tmdb as ft
+
+    api_key = ft.get_tmdb_api_key()
+    search = ft._tmdb_get("/search/multi", api_key, {"query": query}) or {}
+    hits = [x for x in (search.get("results") or []) if x.get("media_type") in ("tv", "movie")]
+    if not hits:
+        print(f"No TMDB match found for: {query}")
+        return None
+
+    chosen = None
+    if target_year:
+        for h in hits:
+            dt = str(h.get("first_air_date") or h.get("release_date") or "")
+            if len(dt) >= 4 and dt[:4].isdigit() and abs(int(dt[:4]) - target_year) <= 1:
+                chosen = h
+                break
+    if not chosen:
+        chosen = hits[0]
+
+    mtype = chosen["media_type"]
+    tid = int(chosen["id"])
+    cand = disc._fetch_candidate_tmdb_detail(mtype, tid, "spot_check", api_key, force=False)
+    if not cand or not cand.get("imdb_id"):
+        print(f"Could not fetch TMDB/IMDb details for: {query}")
+        return None
+
+    iid = cand["imdb_id"]
+    ratings_map = disc._load_imdb_ratings_map(min_votes=100, min_rating=1.0)
+    imdb_r, imdb_v = ratings_map.get(iid, (None, None))
+    cand["imdb_rating"] = imdb_r
+    cand["imdb_votes"] = imdb_v
+
+    pool_path = CACHE_DIR / "candidates_pool.json"
+    pool_ids = {c["imdb_id"] for c in json.loads(pool_path.read_text(encoding="utf-8"))} if pool_path.exists() else set()
+    in_pool = iid in pool_ids
+
+    dos = _enrich_one_candidate(cand, force=False)
+    rub, _ = _score_dossier(dos["dossier_text"])
+    tripped = [f"{k}={rub[k]:.2f}>={th}" for k, th in REJECTOR_GATES.items() if float(rub.get(k, 0.0)) >= th]
+    if dos.get("rt_critics") is not None and dos["rt_critics"] < 70:
+        tripped.append(f"rt_critics={dos['rt_critics']}<70")
+    is_war = _is_war_wwii_drama(cand, dos, rub)
+
+    lib_rows = taste_model.load_merged_dataset()
+    unc = [r for r in lib_rows if r["my_score"] is not None and r["watch_status"] != "Hard to get into"]
+
+    row = dict(cand)
+    row["watch_status"] = "Candidate"
+    row["my_score"] = None
+    row["is_series"] = 1.0 if cand.get("type") == "series" else 0.0
+    row["rt_critics"] = dos.get("rt_critics")
+    row["rt_audience"] = dos.get("rt_audience")
+    row["crew_tokens"] = [f"tmdb:{p['id']}" for p in (cand.get("crew") or [])]
+    row["rubric"] = rub
+    for k in TASTE_RUBRIC_KEYS:
+        row[k] = rub.get(k)
+    row[ONBOARDING_RUBRIC_KEY] = rub.get(ONBOARDING_RUBRIC_KEY)
+    row["rubric_spy_geo_craft"] = round(float(np.mean([float(rub[k]) for k in taste_model.SPY_GEO_CRAFT_DIMS])), 5)
+    row["rubric_writing_pacing"] = round(float(np.mean([float(rub[k]) for k in taste_model.WRITING_PACING_DIMS])), 5)
+    row["rubric_rejector_mean"] = round(float(np.mean([float(rub[k]) for k in taste_model.REJECTOR_DIMS])), 5)
+
+    scored_list, _ = taste_model.fit_and_score_full(unc, [row], taste_model.MODEL_D2_COLS, include_graph=False)
+    _, onb_all = taste_model.fit_onboarding_head(lib_rows + [row])
+    sc = scored_list[0]
+    sc.update(onb_all.get(iid, {}))
+    drivers = _format_human_drivers(sc.get("top_drivers") or [], row)
+
+    rank_str = ""
+    if RECS_JSON_PATH.exists():
+        recs = json.loads(RECS_JSON_PATH.read_text(encoding="utf-8"))
+        main = [p for p in (recs.get("picks") or []) if not p.get("is_subtitled_other")]
+        higher = sum(1 for p in main if float(p["pred_score"]) > float(sc["pred_score"]))
+        rank_str = f"#{higher + 1} of {len(main)} in Main feed"
+
+    rt_str = f"RT {int(dos['rt_critics'])}%/{int(dos['rt_audience'])}%" if dos.get("rt_critics") is not None and dos.get("rt_audience") is not None else f"RT {dos.get('rt_critics')}/{dos.get('rt_audience')}"
+    print(f"\nSpot Check: {cand['title']} ({cand.get('year') or '?'}) [{cand['type']}, {(cand.get('original_language') or '?').upper()}]")
+    print(f"  Streaming : {_display_provider_label(cand)} ({cand.get('streaming_tier')}) | IMDb {imdb_r or '?'} ({imdb_v or 0:,} votes) | {rt_str}")
+    print(f"  Discovery : {'In current 200-title pool' if in_pool else 'Not in current 200-title pool'}")
+    print(f"  Gates     : {'TRIPPED: ' + ', '.join(tripped) if tripped else 'Passed all gates'}{' | war dampener' if is_war else ''}")
+    print(f"  Predicted : ★{sc['pred_score']:.2f} ± {sc['pred_std']:.2f} ({rank_str}){' [slow start]' if sc.get('slow_start_flag') else ''}")
+    if drivers:
+        print("  Drivers   : " + ", ".join(f"{d['delta']:+.2f} {d['label']}" for d in drivers))
+    return {"candidate": cand, "scored": sc, "drivers": drivers, "tripped": tripped, "in_pool": in_pool}
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ WAR_WWII_PATTERN = (
 
 # US TMDB watch provider IDs for Active & Burst discovery lanes
 US_ACTIVE_PROVIDER_IDS = "8|9|15|1899|386"  # Netflix, Prime Video, Hulu, Max, Peacock
-US_BURST_PROVIDER_IDS = "350|151"  # Apple TV+, BritBox
+US_BURST_PROVIDER_IDS = "350|151|197|1852"  # Apple TV+, BritBox (standalone + Amazon/Apple channels)
 
 # Human-readable labels for Model D2 additive drivers (never expose snake_case in UI)
 DRIVER_LABELS: dict[str, tuple[str, str]] = {

@@ -111,7 +111,11 @@ def _score_wiki_candidate(title: str, snippet: str, show_title: str, media_type:
             score -= 4.0
     if year:
         if str(year) in t_low:
-            score += 3.0
+            score += 3.5
+        else:
+            ym = re.search(r"\((\d{4})\b", t_low)
+            if ym and abs(int(ym.group(1)) - int(year)) > 2:
+                score -= 10.0
         if str(year) in snip_low:
             score += 2.0
     if any(

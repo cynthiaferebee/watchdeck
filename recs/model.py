@@ -73,9 +73,17 @@ MODEL_D2_COLS = [
     "rubric_rejector_mean",
 ]
 
-# Binary indicator columns kept at unit [0, 1] scale instead of 1/std Z-scoring
-# so rare flags (e.g. is_german at 7.6% base rate) are not amplified ~3.8x under L2 prior.
-BINARY_INDICATOR_COLS = frozenset({"is_german", "is_french", "is_subtitled_other", "is_series"})
+# Indicator / optional-bonus columns kept at unit [0, 1] scale instead of 1/std Z-scoring:
+# - prevents rare binary flags (e.g. is_german at 7.6%) from amplifying ~3.8x under L2 prior
+# - keeps rubric_spy_geo_craft as a gentle optional bonus (+0..+0.05*) instead of taxing
+#   non-spy favorites (e.g. The Good Place, Silicon Valley, Upload) with a negative centered penalty
+BINARY_INDICATOR_COLS = frozenset({
+    "is_german",
+    "is_french",
+    "is_subtitled_other",
+    "is_series",
+    "rubric_spy_geo_craft",
+})
 
 
 def load_merged_dataset() -> list[dict[str, Any]]:
